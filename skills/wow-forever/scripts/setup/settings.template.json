@@ -1,0 +1,25 @@
+{
+  "_comment": "WoW Forever tools settings. setup.ps1 copies this to %USERPROFILE%\\wow-forever-ah\\settings.json. Edit that copy; paths may use %ENV% variables.",
+
+  "wowPath": "",
+
+  "apiConfig": "%USERPROFILE%\\.bnet-api.json",
+  "dataDir": "%USERPROFILE%\\wow-forever-ah\\data",
+
+  "endpoints": ["commodities", "items"],
+
+  "rawRetentionDays": 2,
+  "historyHourlyDays": 7,
+  "historyDailyDays": 365,
+
+  "ladderLevels": 8,
+
+  "_watch": "ah-watch (console app): runs fetch every hour at fetchMinute (local clock). The API snapshot appears at about :22 UTC; if it is late, retry every retryMinutes until it shows up.",
+  "fetchMinute": 25,
+  "retryMinutes": 5,
+
+  "addon": {
+    "_comment": "Copied into the CraftAdvisor addon (Config.lua) by setup.cmd and ah-watch; /reload in game to apply.",
+    "trackSellers": true
+  }
+}

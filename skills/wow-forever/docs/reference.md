@@ -1,0 +1,110 @@
+# WoW Forever — trade reference (sub-skill of wow-forever)
+
+Details behind `docs\trade.md`. **Don't read this for a normal "що крафтити" report.** Read the section you need when you debug the data, change the scripts or addon, or answer a question about the API, sellers, the collector or the recipe catalog.
+
+## Data pipeline (in-game side)
+
+1. **Auctionator** does the in-game auction house scans. Its own DB (`SavedVariables\Auctionator.lua`, `AUCTIONATOR_PRICE_DATABASE`) is **binary-serialized**, so don't try to parse it.
+2. **CraftAdvisor** is our addon (source in `addon\CraftAdvisor\` in this skill, deployed to `<wowPath>\Interface\AddOns\`). It gets prices through `Auctionator.API.v1` in-game and writes everything readable to
+   `<wowPath>\WTF\Account\<account>\SavedVariables\CraftAdvisor.lua`. `analyze.ps1` finds that file by itself.
+3. "Scan professions" (`/ca update`) opens, scans and closes every profession window through `C_TradeSkillUI.OpenTradeSkill`, then shows a Reload popup that writes the data to disk.
+   - `/ca` shows status, `/ca top [N]` shows a quick in-game profit list, and `/ca save` saves and reloads without scanning.
+   - Gotcha: `/ca save` writes the data *before* the reload, so after editing the addon files the user must `/reload` first, or the old code writes the file.
+   - The bank and the AH can't be opened from an addon (they need the NPC), and AH scanning must stay manual (no automation).
+
+## CraftAdvisorDB schema
+
+```
+CraftAdvisorDB = {
+  version = 1, pricesUpdated = <unix>, auctionator = true|false,
+  chars = {
+    ["Name"] = {          -- name only (the realm is empty in Forever); old data may use "Name-"
+      class, level, money (copper), bagsScanned, bankScanned,
+      bags = { [itemID] = count }, bank = { [itemID] = count },
+      professions = {
+        ["Tailoring"] = { rank, maxRank, scanned, isCraft?,   -- isCraft = Enchanting craft window
+          recipes = { { name, difficulty ("optimal"/"medium"/"easy"/"trivial"),
+                        output = itemID|nil, minMade, maxMade, cooldown?,
+                        reagents = { { id, qty } } } } } } } },
+  items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy } },
+  market = {                                   -- our own full AH scan
+    latest = { time, listings, itemCount, seconds,
+      items = { [itemID] = { name?, n = listings, q = total qty, s = distinct sellers,
+                             min, p25, med,        -- per-unit buyout; p25/med weighted by quantity
+                             ladder = "price:qty,price:qty,...",   -- first 8 price levels
+                             sellers? = "name:qty:minUnit:listings,..." } },   -- top 10 by qty, only with tracking
+      sellers? = { [name] = { listings, qty, value (listed copper), items } } },   -- only with tracking
+    history = { [itemID] = { "unixtime:min:med:qty:listings", ... } },   -- ≤1 point/hour, last 40
+    sellerHistory? = { [name] = { "unixtime:listings:qty:value:items", ... } },  -- top 200 sellers per scan
+  },
+}
+```
+All money values are in copper (1g = 10000c). `ah` is Auctionator's latest price. `vendorBuy` is set only for items Auctionator has seen at a merchant.
+
+## Seller tracking
+
+**Opt-in** via `settings.json` → `"addon": { "trackSellers": true }` (default false for people the skill is shared with). The addon can't read files, so `sync-config.ps1` writes the `addon` section into `Interface\AddOns\CraftAdvisor\Config.lua` (global `CraftAdvisor_Config`). It runs from `setup.cmd` and on every `ah-watch` cycle, or you can run it directly. The game applies it on `/reload`. There is no in-game toggle; `/ca` shows the current state. Without it only the seller *count* is stored. Names come only from in-game scans; the Battle.net API has none.
+- Reports: `analyze.ps1 -Sellers [-Top N]` (biggest sellers by listed value, with the user's own characters marked "(you)"), `-Seller <Name>` (what they list, their share of each item's quantity, and history), and `-Market <ids>` also lists sellers per item.
+- Use it for competition: who dominates a market, who undercuts, and whether a market is one big seller (risky to enter) or many small ones. Don't use it to single out or harass players. Present it as market structure.
+
+## In-game market scan (Forever has the modern AH)
+- `C_AuctionHouse.ReplicateItems()` returns **every listing at once**. The server allows it once per 15 min.
+- CraftAdvisor reads the replicate list on `REPLICATE_ITEM_LIST_UPDATE`, so it gets data from **Auctionator's full scan as well** as from its own `/ca scan` (run at an open AH). The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
+- Prefer `market.latest` over `items[].ah`: it has depth (q, n, s) and median, so outliers can be spotted. `items[].ah` is just Auctionator's last minimum.
+
+## AH collector (built 2026-11-28)
+
+Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE%\wow-forever-ah\` (created by `setup.cmd` from `settings.template.json`).
+- **`settings.json`** (user-editable): `wowPath` (the `_forever_` folder), `apiConfig` (path to the credentials), `dataDir`, `endpoints` (`commodities`, `items`), **`rawRetentionDays`** (default 2), `historyHourlyDays` (7; older hourly data is compacted to daily), `historyDailyDays` (365), `ladderLevels` (8), for the watcher `fetchMinute` (25) and `retryMinutes` (5), and `addon.*` (synced into the addon, e.g. `addon.trackSellers`). Change values here; never hard-code them in scripts.
+- **`fetch-ah.ps1`** does one run (about 20 s). If the newest snapshot it has is less than 1 h old (by its `Last-Modified` in `state.json`), it exits at once without any network call, because Blizzard publishes only one snapshot per hour. After that it asks with `If-Modified-Since`, so a run with nothing new costs about 1 s. `-Force` skips both checks and re-downloads.
+- **`ah-watch.cmd` / `ah-watch.ps1`** is a console app that the user runs by double-click. It fetches immediately, then every hour at `fetchMinute`. If the snapshot is over 62 min old, it retries every `retryMinutes`, backs off on errors, and re-reads the settings each cycle. It shows a live countdown; Ctrl+C stops it. It runs the fetch as a child process, so memory is freed each cycle.
+- Hourly collection is done by the user running `ah-watch.cmd`. There is no Task Scheduler task; ask before creating one.
+- Output in `dataDir`:
+  - `raw\<yyyy-MM-ddTHH-mm>Z_<endpoint>.json.gz`: API bytes as received, pruned after `rawRetentionDays`;
+  - `latest.json`: `{snapshotUtc, snapshotUnix, house, auctions, itemCount, items: {id: {n, q, min, p25, med, ladder}}}`, about 0.75 MB;
+  - `history\hourly\yyyy-MM-dd.csv`: `time,item,min,p25,med,qty,listings`, about 270 KB per snapshot;
+  - `history\daily\yyyy-MM.csv`: `date,item,min,medAvg,qtyAvg,listingsAvg,points`;
+  - `fetch.log` and `state.json` (last-modified per endpoint);
+  - `items.json`: the item name index (below).
+
+## Item index (`items.json`)
+
+About 2 MB of static item data, **not AH prices** (those are in `latest.json` and `history\`). It holds ~19.6k items with `n` name, `q` quality, `c/s` class/subclass, `lvl`, `src`, `sell` (what a vendor pays the player: the price floor, used by `deals`) and `buy`.
+- **`buy` is Blizzard's base purchase price and exists for every item, even ones no vendor sells (e.g. Light Leather), so never use it as a reagent cost or as proof that a vendor sells the item.** For real vendor availability and prices use CraftAdvisor `vendorBuy` (Auctionator's merchant cache) or Mastercraft `VendorData.lua`.
+- Sources in order: `forever` (static-forever search), `classic` (static-classic1x search or direct `/item/{id}`; old items Forever didn't re-publish, e.g. 647 Destiny), `game` (names CraftAdvisor saw in game) and `miss` (about 200 brand-new Forever items unknown to every API, shown as `#id`; they get names after an in-game "Scan market" plus `ah.ps1 index`).
+- `fetch-ah.ps1` runs `index` after every new snapshot, and `ah.ps1` builds it automatically the first time it's missing (about 1–2 min). `index -Full` retries the unknown ids.
+
+## Battle.net API
+
+Credentials and settings: the `apiConfig` file, by default `%USERPROFILE%\.bnet-api.json` (`id`, `secret`, `region`=eu, `namespace`=dynamic-forever-eu, `ruleset`=1, `house`). `setup.cmd` creates it. Endpoint facts verified 2026-11-28 on EU.
+- Token: `POST https://oauth.battle.net/token`, basic auth id:secret, `grant_type=client_credentials`. Lasts 24 h.
+- Houses: `GET https://eu.api.blizzard.com/data/wow/ruleset/1/auctions/?namespace=dynamic-forever-eu`. IDs 110–125 (no 122); 112/115/118 are always empty. Every ruleset lists the same houses, so the API does not say which ruleset a house serves.
+- Listings: `.../ruleset/1/auctions/{house}/commodities?namespace=dynamic-forever-eu` → `auctions[] = {item:{id}, quantity, unit_price (copper), time_left}`. About 10 MB, refreshed hourly at about :22 UTC. `If-Modified-Since` returns 304. No seller names.
+- **Non-commodities (gear and other unstackable items) have a separate endpoint:** `.../ruleset/1/auctions/{house}?namespace=dynamic-forever-eu` (without `/commodities`). About 20 MB, about 207k auctions and 5.7k items. Each entry is `{id, item:{id, bonus_lists, modifiers}, buyout (total, copper), quantity, time_left}`, so per-unit price = buyout/quantity. Some entries have no buyout (bid only). **Crafted gear (e.g. Dark Leather Tunic 2317) is only here.** `/commodities` covers only stackables (about 150k auctions, 1.35k items). `/items` returns 404.
+- **Which house is the user's:** the API doesn't say. Each faction has several houses (one per ruleset group), and Blackwater is the neutral AH. **`find-house.ps1`** downloads every house's commodities and compares the minimum prices with in-game prices in CraftAdvisor.lua. The right house has a clearly lower median deviation (about 16% vs 33%+ in the first real test). `-Save` writes it into `house`. Re-run it after a fresh in-game scan if the top two are close. The chosen house is recorded in the user's profile.md.
+- `connected-realm/index` returns 404 for Forever: use the ruleset paths.
+- In PowerShell, build URLs as `"$b/recipe/$($id)?$ns"`. `"$id?..."` breaks because `?` becomes part of the variable name.
+- Static data (`namespace=static-forever-eu`): `/profession/index`, `/profession/{id}/skill-tier/{tier}` (categories → recipes), `/recipe/{id}` = name, crafted item, quantity and reagents only. **No learn skill, source or skill-up data.** Tier min/max skill is wrong (Leatherworking says 1–75 for 593 recipes), and it includes a "SEASON OF DISCOVERY" category that may not exist in Forever. Use it only to cross-check Mastercraft.
+- Source of these endpoint facts: public repo FrancoisCordier/forever-broke, `docs/api-notes.md`.
+
+## Mastercraft data (recipe catalog)
+
+Files in `Interface\AddOns\Mastercraft\`, generated by its author from Wowhead Forever data (snapshot 2026-11-14), so they may lag behind patches:
+- `RecipeData.lua`: `ns.RECIPE_INFO[profession][recipe name] = { s = skill to learn, t = trainer|start|vendor|quest|drop|world|object|crafted|unknown, w = short where, d = details, i = spell id, p = recipe item, o = output item, r = "itemID:qty,...", n = made per craft, v = vendor NPC ids, q = alternative recipe items }`.
+- `SkillUpData.lua`: `ns.SKILLUP[spell id] = { orange, yellow, green, grey }` (0 = it skips that colour).
+- `TrainerData.lua` (trainers by rank, NPC places) and `VendorData.lua` (who sells each material).
+- No trainer training costs. Drop rates are Wowhead's estimates.
+
+## Sales estimation (designed, NOT built: the user postponed it on 2026-11-28)
+
+Findings from a real diff of two hourly API snapshots, in case it is picked up later:
+- Auction `id`s are stable between snapshots (about 116k of 150k commodity lots kept).
+- A commodity lot with the same id and a smaller quantity = a **certain sale** (456 lots and about 33k units in one hour). Gear never has partial sales.
+- Commodity buys take the cheapest units first, so a lot that vanished at or below the new minimum ≈ sold, and a lot that vanished while cheaper ones remain = cancel/repost. For Light Leather, about 10× more quantity vanished as cancels than as sales, so a naive drop in quantity hugely overstates demand.
+- `time_left` (SHORT <30 min, MEDIUM, LONG, VERY_LONG) separates "could have expired" from "sold or cancelled".
+- In-game replicate data has no auction id and the API has no seller names. Joining them would need fingerprints of (item, quantity, buyout).
+
+## Extending
+
+- Sales-volume or price-history features would need extra Auctionator API calls or our own scan. Check `AddOns\Auctionator\Source\API\v1\` for what is available before adding anything.
+- Never add AH automation (auto-buy, auto-post loops): that is a ToS and ban risk.

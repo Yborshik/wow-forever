@@ -1,0 +1,740 @@
+-- CraftAdvisor: collects inventory, known recipes and Auctionator prices
+-- into CraftAdvisorDB (SavedVariables) so they can be analysed outside the game.
+-- Data is written to disk by the game on /reload or logout.
+
+local ADDON = "CraftAdvisor"
+local AH_CUT = 0.05
+
+CraftAdvisorDB = CraftAdvisorDB or {}
+
+local charKey
+local f = CreateFrame("Frame")
+
+local function ItemIDFromLink(link)
+    if not link then return nil end
+    local id = link:match("item:(%d+)")
+    return id and tonumber(id)
+end
+
+local function Char()
+    CraftAdvisorDB.chars = CraftAdvisorDB.chars or {}
+    local c = CraftAdvisorDB.chars[charKey]
+    if not c then
+        c = { professions = {} }
+        CraftAdvisorDB.chars[charKey] = c
+    end
+    c.professions = c.professions or {}
+    return c
+end
+
+---------------------------------------------------------------------------
+-- Containers
+---------------------------------------------------------------------------
+local GetNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+local GetSlotLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+
+local function SlotCount(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        return info and info.stackCount or 0
+    end
+    local _, count = GetContainerItemInfo(bag, slot)
+    return count or 0
+end
+
+local function ScanBags(bagList)
+    local items = {}
+    for _, bag in ipairs(bagList) do
+        local n = GetNumSlots(bag) or 0
+        for slot = 1, n do
+            local id = ItemIDFromLink(GetSlotLink(bag, slot))
+            if id then
+                items[id] = (items[id] or 0) + SlotCount(bag, slot)
+            end
+        end
+    end
+    return items
+end
+
+local function ScanInventory()
+    local bags = {}
+    for b = 0, (NUM_BAG_SLOTS or 4) do table.insert(bags, b) end
+    local c = Char()
+    c.bags = ScanBags(bags)
+    c.money = GetMoney()
+    c.bagsScanned = time()
+end
+
+local function ScanBank()
+    local bags = { BANK_CONTAINER or -1 }
+    local first = (NUM_BAG_SLOTS or 4) + 1
+    for b = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do table.insert(bags, b) end
+    local c = Char()
+    c.bank = ScanBags(bags)
+    c.bankScanned = time()
+end
+
+---------------------------------------------------------------------------
+-- Professions (classic trade skill + craft windows)
+---------------------------------------------------------------------------
+-- Modern profession window (WoW Forever uses this, like Mastercraft's ScanModern)
+local DIFFICULTY = { [0] = "optimal", "medium", "easy", "trivial" }
+
+local function ScanModern()
+    local T = C_TradeSkillUI
+    if (T.IsTradeSkillLinked and T.IsTradeSkillLinked()) or (T.IsTradeSkillGuild and T.IsTradeSkillGuild()) then return end
+    local base = T.GetBaseProfessionInfo and T.GetBaseProfessionInfo()
+    local prof = base and base.professionName
+    if not prof or prof == "" then return end
+    local recipes = {}
+    for _, id in ipairs(T.GetAllRecipeIDs() or {}) do
+        local info = T.GetRecipeInfo(id)
+        if info and info.name and info.learned then
+            local r = { id = id, name = info.name, difficulty = DIFFICULTY[info.relativeDifficulty], reagents = {},
+                        minMade = 1, maxMade = 1 }
+            local schematic = T.GetRecipeSchematic and T.GetRecipeSchematic(id, false)
+            if schematic then
+                r.output = schematic.outputItemID
+                if schematic.quantityMin and schematic.quantityMin > 0 then r.minMade = schematic.quantityMin end
+                r.maxMade = (schematic.quantityMax and schematic.quantityMax > 0) and schematic.quantityMax or r.minMade
+                for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+                    local basic = not Enum.CraftingReagentType or slot.reagentType == Enum.CraftingReagentType.Basic
+                    local reagent = slot.reagents and slot.reagents[1]
+                    if basic and reagent and reagent.itemID then
+                        table.insert(r.reagents, { id = reagent.itemID, qty = slot.quantityRequired or 1 })
+                    end
+                end
+            end
+            if T.GetRecipeCooldown then
+                local ok, cd = pcall(T.GetRecipeCooldown, id)
+                if ok then r.cooldown = cd end
+            end
+            table.insert(recipes, r)
+        end
+    end
+    if #recipes == 0 then return end
+    -- skill level: the child profession line has it on modern clients
+    local rank, maxRank = base.skillLevel, base.maxSkillLevel
+    if T.GetChildProfessionInfo then
+        local ok, child = pcall(T.GetChildProfessionInfo)
+        if ok and child and child.skillLevel and child.skillLevel > 0 then rank, maxRank = child.skillLevel, child.maxSkillLevel end
+    end
+    Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time() }
+    print(string.format("|cff33ff99CraftAdvisor|r scanned %s: %d recipes", prof, #recipes))
+    return true
+end
+
+local function ScanTradeSkill()
+    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs then
+        local ok, res = pcall(ScanModern)
+        if not ok then print("|cffff4444CraftAdvisor scan error:|r " .. tostring(res)) end
+        if ok and res then return end
+        -- modern API found nothing: fall through to the classic one
+    end
+    if not GetTradeSkillLine or not GetNumTradeSkills then return end
+    local prof, rank, maxRank = GetTradeSkillLine()
+    if not prof or prof == "UNKNOWN" then return end
+    local recipes = {}
+    for i = 1, GetNumTradeSkills() do
+        local name, kind = GetTradeSkillInfo(i)
+        if name and kind ~= "header" and kind ~= "subheader" then
+            local minMade, maxMade = 1, 1
+            if GetTradeSkillNumMade then minMade, maxMade = GetTradeSkillNumMade(i) end
+            local r = {
+                name = name,
+                difficulty = kind,
+                output = ItemIDFromLink(GetTradeSkillItemLink(i)),
+                minMade = minMade or 1,
+                maxMade = maxMade or minMade or 1,
+                reagents = {},
+            }
+            if GetTradeSkillCooldown then r.cooldown = GetTradeSkillCooldown(i) end
+            for j = 1, GetTradeSkillNumReagents(i) do
+                local _, _, qty = GetTradeSkillReagentInfo(i, j)
+                local id = ItemIDFromLink(GetTradeSkillReagentItemLink(i, j))
+                if id then table.insert(r.reagents, { id = id, qty = qty or 1 }) end
+            end
+            table.insert(recipes, r)
+        end
+    end
+    if #recipes == 0 then return end -- list still loading or filtered empty
+    Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time() }
+    print(string.format("|cff33ff99CraftAdvisor|r scanned %s: %d recipes", prof, #recipes))
+end
+
+local function ScanCraft()
+    if not GetNumCrafts then return end
+    local prof, rank, maxRank
+    if GetCraftDisplaySkillLine then prof, rank, maxRank = GetCraftDisplaySkillLine() end
+    if not prof or prof == "" then return end
+    local recipes = {}
+    for i = 1, GetNumCrafts() do
+        local name, _, kind = GetCraftInfo(i)
+        if name and kind ~= "header" then
+            local r = {
+                name = name,
+                difficulty = kind,
+                output = GetCraftItemLink and ItemIDFromLink(GetCraftItemLink(i)) or nil, -- enchants usually have no item
+                minMade = 1, maxMade = 1,
+                reagents = {},
+            }
+            for j = 1, GetCraftNumReagents(i) do
+                local _, _, qty = GetCraftReagentInfo(i, j)
+                local id = ItemIDFromLink(GetCraftReagentItemLink(i, j))
+                if id then table.insert(r.reagents, { id = id, qty = qty or 1 }) end
+            end
+            table.insert(recipes, r)
+        end
+    end
+    if #recipes == 0 then return end
+    Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time(), isCraft = true }
+end
+
+---------------------------------------------------------------------------
+-- Prices (via Auctionator public API)
+---------------------------------------------------------------------------
+local function HasAuctionator()
+    return Auctionator and Auctionator.API and Auctionator.API.v1
+end
+
+local function CollectItemIDs()
+    local ids = {}
+    for _, c in pairs(CraftAdvisorDB.chars or {}) do
+        for id in pairs(c.bags or {}) do ids[id] = true end
+        for id in pairs(c.bank or {}) do ids[id] = true end
+        for _, p in pairs(c.professions or {}) do
+            for _, r in ipairs(p.recipes or {}) do
+                if r.output then ids[r.output] = true end
+                for _, rg in ipairs(r.reagents) do ids[rg.id] = true end
+            end
+        end
+    end
+    return ids
+end
+
+local function RefreshPrices()
+    local api = HasAuctionator()
+    local items = {}
+    for id in pairs(CollectItemIDs()) do
+        local name, _, quality, _, _, _, _, stack, _, _, sellPrice = GetItemInfo(id)
+        local e = { name = name, quality = quality, stack = stack, vendorSell = sellPrice }
+        if api then
+            e.ah = api.GetAuctionPriceByItemID(ADDON, id)
+            e.ageDays = api.GetAuctionAgeByItemID(ADDON, id)
+            e.vendorBuy = api.GetVendorPriceByItemID(ADDON, id)
+        end
+        items[id] = e
+    end
+    CraftAdvisorDB.items = items
+    CraftAdvisorDB.pricesUpdated = time()
+    CraftAdvisorDB.auctionator = api and true or false
+end
+
+---------------------------------------------------------------------------
+-- In-game quick report: /ca top
+---------------------------------------------------------------------------
+local function UnitCost(id)
+    local e = CraftAdvisorDB.items and CraftAdvisorDB.items[id]
+    if not e then return nil end
+    local best
+    if e.ah then best = e.ah end
+    if e.vendorBuy and (not best or e.vendorBuy < best) then best = e.vendorBuy end
+    return best
+end
+
+local function Money(c)
+    if not c then return "?" end
+    return GetCoinTextureString and GetCoinTextureString(math.floor(c)) or tostring(c)
+end
+
+local function TopReport(n)
+    RefreshPrices()
+    local rows = {}
+    for _, p in pairs(Char().professions) do
+        for _, r in ipairs(p.recipes) do
+            local out = r.output and CraftAdvisorDB.items[r.output]
+            if out and out.ah then
+                local cost, ok = 0, true
+                for _, rg in ipairs(r.reagents) do
+                    local uc = UnitCost(rg.id)
+                    if not uc then ok = false break end
+                    cost = cost + uc * rg.qty
+                end
+                if ok then
+                    local made = ((r.minMade or 1) + (r.maxMade or 1)) / 2
+                    local revenue = out.ah * made * (1 - AH_CUT)
+                    table.insert(rows, { name = r.name, profit = revenue - cost, cost = cost })
+                end
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.profit > b.profit end)
+    print("|cff33ff99CraftAdvisor|r top recipes (AH price -5% minus reagent cost):")
+    for i = 1, math.min(n, #rows) do
+        local r = rows[i]
+        print(string.format("%d. %s: %s%s (cost %s)", i, r.name, r.profit < 0 and "-" or "", Money(math.abs(r.profit)), Money(r.cost)))
+    end
+    if #rows == 0 then print("No data yet: open your profession windows and do an Auctionator scan.") end
+end
+
+---------------------------------------------------------------------------
+-- Market scan: our own reading of the whole auction house.
+-- Forever uses the modern AH: C_AuctionHouse.ReplicateItems() returns every
+-- listing at once (server limit: once per 15 min). We read the replicate list
+-- whenever it arrives - from our /ca scan or from Auctionator's full scan.
+-- Per item we store depth (listings, quantity, sellers count) and price
+-- points; seller names are NOT stored.
+---------------------------------------------------------------------------
+local MAX_HISTORY = 40
+local MAX_ITEM_SELLERS = 10      -- per item: the biggest sellers kept by name
+local MAX_SELLER_HISTORY = 200   -- per scan: history points only for the top sellers by value
+
+-- Seller tracking is opt-in: settings.json -> "addon": { "trackSellers": true }, synced into Config.lua
+local function TrackSellers()
+    return type(CraftAdvisor_Config) == "table" and CraftAdvisor_Config.trackSellers == true
+end
+local ahOpen, marketBusy, scanRequested = false, false, false
+local marketProgress, scanRequestedAt = 0, 0 -- for the progress bar on the AH buttons
+
+local function Market()
+    CraftAdvisorDB.market = CraftAdvisorDB.market or {}
+    CraftAdvisorDB.market.history = CraftAdvisorDB.market.history or {}
+    return CraftAdvisorDB.market
+end
+
+-- price at which `share` of the total quantity is reached (prices sorted asc)
+local function QtyPercentile(list, total, share)
+    local need, acc = total * share, 0
+    for _, e in ipairs(list) do
+        acc = acc + e[2]
+        if acc >= need then return e[1] end
+    end
+    return list[#list] and list[#list][1]
+end
+
+local function FinishMarket(acc, numListings, startedAt)
+    local m = Market()
+    local items, now = {}, time()
+    local itemCount = 0
+    local track = TrackSellers()
+    local bySeller = {}   -- name -> { listings, qty, value, items }
+    for id, a in pairs(acc) do
+        table.sort(a.p, function(x, y) return x[1] < y[1] end)
+        local total, sellers = 0, 0
+        for _, e in ipairs(a.p) do total = total + e[2] end
+        local sellerList = {}
+        for name, s in pairs(a.s) do
+            sellers = sellers + 1
+            if track then
+                table.insert(sellerList, { name, s.q, s.min, s.n })
+                local g = bySeller[name]
+                if not g then g = { listings = 0, qty = 0, value = 0, items = 0 }; bySeller[name] = g end
+                g.listings = g.listings + s.n; g.qty = g.qty + s.q; g.value = g.value + s.v; g.items = g.items + 1
+            end
+        end
+        local sellerStr
+        if track and #sellerList > 0 then
+            table.sort(sellerList, function(x, y) return x[2] > y[2] end)
+            local parts = {}
+            for i = 1, math.min(MAX_ITEM_SELLERS, #sellerList) do
+                local s = sellerList[i]
+                parts[i] = string.format("%s:%d:%d:%d", s[1], s[2], math.floor(s[3] + 0.5), s[4])
+            end
+            sellerStr = table.concat(parts, ",")
+        end
+        -- price ladder: first 8 distinct price levels "price:qty"
+        local ladder, levels, lastP = {}, 0, nil
+        for _, e in ipairs(a.p) do
+            local p = math.floor(e[1] + 0.5)
+            if p == lastP then
+                ladder[levels][2] = ladder[levels][2] + e[2]
+            else
+                if levels >= 8 then break end
+                levels = levels + 1
+                ladder[levels] = { p, e[2] }
+                lastP = p
+            end
+        end
+        local parts = {}
+        for i, l in ipairs(ladder) do parts[i] = l[1] .. ":" .. l[2] end
+        local st = {
+            name = a.name,
+            n = #a.p, q = total, s = sellers,
+            min = math.floor(a.p[1][1] + 0.5),
+            p25 = math.floor(QtyPercentile(a.p, total, 0.25) + 0.5),
+            med = math.floor(QtyPercentile(a.p, total, 0.5) + 0.5),
+            ladder = table.concat(parts, ","),
+            sellers = sellerStr,   -- "name:qty:minUnitPrice:listings,..." (only with seller tracking)
+        }
+        items[id] = st
+        itemCount = itemCount + 1
+        -- history: one point per item per hour at most
+        local h = m.history[id] or {}
+        local last = h[#h]
+        local lastT = last and tonumber(last:match("^(%d+)")) or 0
+        if now - lastT >= 3600 then
+            table.insert(h, string.format("%d:%d:%d:%d:%d", now, st.min, st.med, st.q, st.n))
+            while #h > MAX_HISTORY do table.remove(h, 1) end
+            m.history[id] = h
+        end
+    end
+    m.latest = { time = now, listings = numListings, itemCount = itemCount, seconds = now - startedAt, items = items }
+    if track then
+        m.latest.sellers = bySeller
+        -- seller history: top sellers by listed value, one point per seller per hour
+        local ranked = {}
+        for name, g in pairs(bySeller) do table.insert(ranked, { name, g }) end
+        table.sort(ranked, function(x, y) return x[2].value > y[2].value end)
+        m.sellerHistory = m.sellerHistory or {}
+        for i = 1, math.min(MAX_SELLER_HISTORY, #ranked) do
+            local name, g = ranked[i][1], ranked[i][2]
+            local h = m.sellerHistory[name] or {}
+            local last = h[#h]
+            local lastT = last and tonumber(last:match("^(%d+)")) or 0
+            if now - lastT >= 3600 then
+                table.insert(h, string.format("%d:%d:%d:%d:%d", now, g.listings, g.qty, math.floor(g.value + 0.5), g.items))
+                while #h > MAX_HISTORY do table.remove(h, 1) end
+                m.sellerHistory[name] = h
+            end
+        end
+    else
+        m.latest.sellers = nil
+    end
+    marketBusy = false
+    print(string.format("|cff33ff99CraftAdvisor|r market scan saved: %d listings, %d items.", numListings, itemCount))
+    StaticPopup_Show("CRAFTADVISOR_SAVE")
+end
+
+local function ReadReplicate()
+    if marketBusy then return end
+    local AH = C_AuctionHouse
+    local n = AH and AH.GetNumReplicateItems and AH.GetNumReplicateItems() or 0
+    if n == 0 then return end
+    marketBusy = true
+    marketProgress = 0
+    scanRequested = false
+    print(string.format("|cff33ff99CraftAdvisor|r reading %d auction listings...", n))
+    local acc, idx, startedAt = {}, 0, time()
+    local ticker
+    ticker = C_Timer.NewTicker(0, function()
+        if not ahOpen then
+            ticker:Cancel(); marketBusy = false
+            print("|cffff4444CraftAdvisor|r AH closed during market scan - not saved. Keep the AH open until it finishes.")
+            return
+        end
+        local last = math.min(idx + 1000, n) - 1
+        for i = idx, last do
+            -- name, texture, count, quality, usable, level, levelType, minBid, minIncrement,
+            -- buyout, bid, highBidder, bidderFullName, owner, ownerFullName, saleStatus, itemID, hasAllInfo
+            local name, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID = AH.GetReplicateItemInfo(i)
+            if itemID and buyout and buyout > 0 and count and count > 0 then
+                local a = acc[itemID]
+                if not a then a = { p = {}, s = {} }; acc[itemID] = a end
+                local unit = buyout / count
+                table.insert(a.p, { unit, count })
+                if owner and owner ~= "" then
+                    local s = a.s[owner]
+                    if not s then s = { q = 0, n = 0, v = 0, min = unit }; a.s[owner] = s end
+                    s.q, s.n, s.v = s.q + count, s.n + 1, s.v + buyout
+                    if unit < s.min then s.min = unit end
+                end
+                if name and not a.name then a.name = name end
+            end
+        end
+        idx = last + 1
+        marketProgress = idx / n
+        if idx >= n then
+            ticker:Cancel()
+            FinishMarket(acc, n, startedAt)
+        end
+    end)
+end
+
+local function RequestMarketScan()
+    if not ahOpen then return print("CraftAdvisor: open the auction house first") end
+    if marketBusy then return print("CraftAdvisor: market scan already running") end
+    if not (C_AuctionHouse and C_AuctionHouse.ReplicateItems) then
+        return print("CraftAdvisor: this client has no full-scan API")
+    end
+    local m = Market()
+    local since = time() - ((m.latest and m.latest.time) or 0)
+    if since < 15 * 60 then
+        print(string.format("CraftAdvisor: last full scan was %d min ago; the server allows one per 15 min - the request may return nothing.", math.floor(since / 60)))
+    end
+    scanRequested = true
+    scanRequestedAt = time()
+    C_AuctionHouse.ReplicateItems()
+    print("|cff33ff99CraftAdvisor|r full AH scan requested - keep the AH open (can take up to a minute)...")
+    C_Timer.After(60, function()
+        if scanRequested and not marketBusy then
+            scanRequested = false
+            print("|cffff4444CraftAdvisor|r no scan data from the server (15-min limit?). Try again later or use Auctionator's full scan.")
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
+-- /ca update: open every profession window in turn, scan it, close it,
+-- then offer a reload so the game writes the data to disk.
+-- (Bank and auction house need their NPC, so those can't be opened from here.)
+---------------------------------------------------------------------------
+local updating = false
+local profIndex, profTotal = 0, 0 -- progress of /ca update
+
+local function ProfessionLines()
+    local lines = {}
+    if not (GetProfessions and GetProfessionInfo) then return lines end
+    local idx = { GetProfessions() }
+    for i = 1, 6 do
+        if idx[i] then
+            local name, _, _, _, _, _, line = GetProfessionInfo(idx[i])
+            if line and line ~= 356 then -- 356 = Fishing, no recipe window
+                table.insert(lines, { line = line, name = name })
+            end
+        end
+    end
+    return lines
+end
+
+StaticPopupDialogs["CRAFTADVISOR_SAVE"] = {
+    text = "CraftAdvisor: дані оновлено.\nПерезавантажити інтерфейс, щоб записати їх на диск?",
+    button1 = "Reload", button2 = CANCEL or "Cancel",
+    OnAccept = function() ReloadUI() end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+
+local function FinishUpdate(scanned)
+    updating = false
+    pcall(ScanInventory)
+    pcall(RefreshPrices)
+    print(string.format("|cff33ff99CraftAdvisor|r update done: %d profession(s) scanned.", scanned))
+    print("Bank / AH prices: open the bank and do an Auctionator scan yourself if they are stale.")
+    StaticPopup_Show("CRAFTADVISOR_SAVE")
+end
+
+local function UpdateAll()
+    local T = C_TradeSkillUI
+    if updating then return print("CraftAdvisor: update already running") end
+    if InCombatLockdown() then return print("CraftAdvisor: not in combat") end
+    if not (T and T.OpenTradeSkill) then
+        return print("CraftAdvisor: this client can't open professions from an addon - open them by hand")
+    end
+    local queue = ProfessionLines()
+    if #queue == 0 then FinishUpdate(0) return end
+    updating = true
+    local scanned, i = 0, 0
+
+    local function Next()
+        i = i + 1
+        profIndex, profTotal = math.min(i, #queue), #queue
+        local p = queue[i]
+        if not p then
+            if T.CloseTradeSkill then pcall(T.CloseTradeSkill) end
+            return FinishUpdate(scanned)
+        end
+        if not pcall(T.OpenTradeSkill, p.line) then return Next() end
+        local tries = 0
+        local function Wait()
+            tries = tries + 1
+            local base = T.GetBaseProfessionInfo and T.GetBaseProfessionInfo()
+            local ready = base and (base.professionID == p.line or base.professionName == p.name)
+                and #(T.GetAllRecipeIDs() or {}) > 0
+            if ready then
+                local ok, res = pcall(ScanModern)
+                if ok and res then scanned = scanned + 1 end
+            end
+            if ready or tries >= 16 then -- ~4 s max per profession (gathering ones have no recipes)
+                if T.CloseTradeSkill then pcall(T.CloseTradeSkill) end
+                C_Timer.After(0.3, Next)
+            else
+                C_Timer.After(0.25, Wait)
+            end
+        end
+        C_Timer.After(0.25, Wait)
+    end
+    print("|cff33ff99CraftAdvisor|r updating " .. #queue .. " profession(s)...")
+    Next()
+end
+
+---------------------------------------------------------------------------
+-- Buttons on the auction house window (no slash commands needed)
+---------------------------------------------------------------------------
+local ahButtons
+
+local function MarketCooldown()
+    local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
+    local left = m and (15 * 60 - (time() - m.time)) or 0
+    return left > 0 and left or 0
+end
+
+local function RefreshAHButtons()
+    if not ahButtons then return end
+    local scan, prof, bar = ahButtons.scan, ahButtons.prof, ahButtons.bar
+    if marketBusy then
+        scan:SetText(string.format("Reading AH %d%%", math.floor(marketProgress * 100))); scan:Disable()
+        bar:SetStatusBarColor(0.2, 0.8, 0.3); bar:SetValue(marketProgress); bar:Show()
+    elseif scanRequested then
+        -- the server gives no progress while preparing the snapshot: show elapsed time
+        -- and a bar that creeps toward 60 s (the timeout)
+        local waited = time() - scanRequestedAt
+        scan:SetText(string.format("Waiting for server %ds", waited)); scan:Disable()
+        bar:SetStatusBarColor(0.9, 0.7, 0.1); bar:SetValue(math.min(waited / 60, 1)); bar:Show()
+    elseif updating then
+        bar:SetStatusBarColor(0.3, 0.6, 1); bar:SetValue(profTotal > 0 and (profIndex - 1) / profTotal or 0); bar:Show()
+    else
+        bar:Hide()
+    end
+    if not (marketBusy or scanRequested) then
+        local cd = MarketCooldown()
+        if cd > 0 then
+            scan:SetText(string.format("Scan market (%d:%02d)", math.floor(cd / 60), cd % 60))
+        else
+            scan:SetText("Scan market")
+        end
+        scan:Enable() -- still clickable: Auctionator's scan may have reset the server timer differently
+    end
+    if updating then prof:SetText(string.format("Professions %d/%d", profIndex, profTotal)); prof:Disable() else prof:SetText("Scan professions"); prof:Enable() end
+end
+
+local function Tooltip(btn, title, text)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(title)
+        GameTooltip:AddLine(text, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+local function CreateAHButtons()
+    if ahButtons or not AuctionHouseFrame then return end
+    local holder = CreateFrame("Frame", nil, AuctionHouseFrame)
+    holder:SetSize(330, 32)
+    holder:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "TOPRIGHT", -20, 2)
+
+    local scan = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
+    scan:SetSize(170, 22)
+    scan:SetPoint("TOPRIGHT")
+
+    -- progress bar under the buttons (hidden when idle)
+    local bar = CreateFrame("StatusBar", nil, holder)
+    bar:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 4, 1)
+    bar:SetPoint("BOTTOMRIGHT", holder, "BOTTOMRIGHT", -4, 1)
+    bar:SetHeight(6)
+    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetMinMaxValues(0, 1)
+    local bg = bar:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.6)
+    bar:Hide()
+    scan:SetScript("OnClick", RequestMarketScan)
+    Tooltip(scan, "CraftAdvisor: Scan market",
+        "Full snapshot of the auction house for Claude's analysis (depth, sellers, history).\n" ..
+        "Server allows one per 15 min. Auctionator's full scan is captured automatically too.\n" ..
+        "Seller names: " .. (TrackSellers() and "saved" or "not saved") .. " (settings.json -> addon.trackSellers).\n" ..
+        "Keep the AH open until it finishes, then press Reload.")
+
+    local prof = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
+    prof:SetSize(150, 22)
+    prof:SetPoint("RIGHT", scan, "LEFT", -6, 0)
+    prof:SetScript("OnClick", UpdateAll)
+    Tooltip(prof, "CraftAdvisor: Scan professions",
+        "Opens each profession window for a moment, reads recipes and bags, then offers Reload.")
+
+    ahButtons = { holder = holder, scan = scan, prof = prof, bar = bar }
+    local elapsed = 0
+    holder:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + dt
+        if elapsed >= 0.5 then elapsed = 0; RefreshAHButtons() end
+    end)
+    RefreshAHButtons()
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+local pending = {}
+local function Soon(fn)
+    if pending[fn] then return end
+    pending[fn] = true
+    C_Timer.After(0.5, function() pending[fn] = nil; fn() end)
+end
+
+f:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" and arg1 == ADDON then
+        CraftAdvisorDB = CraftAdvisorDB or {}
+        CraftAdvisorDB.version = 1
+    elseif event == "PLAYER_LOGIN" then
+        local realm = GetRealmName()
+        charKey = UnitName("player") .. ((realm and realm ~= "") and ("-" .. realm) or "")
+        -- Forever has rulesets instead of realms, so the realm can be empty: migrate the old "Name-" key
+        local old = CraftAdvisorDB.chars and CraftAdvisorDB.chars[UnitName("player") .. "-"]
+        if old and old ~= CraftAdvisorDB.chars[charKey] then
+            CraftAdvisorDB.chars[charKey] = old
+            CraftAdvisorDB.chars[UnitName("player") .. "-"] = nil
+        end
+        Char().class = select(2, UnitClass("player"))
+        Char().level = UnitLevel("player")
+        ScanInventory()
+    elseif not charKey then
+        return
+    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
+        Soon(ScanInventory)
+    elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+        Soon(ScanBank)
+    elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_LIST_UPDATE"
+        or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then
+        Soon(ScanTradeSkill)
+    elseif event == "CRAFT_SHOW" or event == "CRAFT_UPDATE" then
+        Soon(ScanCraft)
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        ahOpen = true
+        C_Timer.After(0, function() pcall(CreateAHButtons) end) -- AuctionHouseFrame is load-on-demand
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        ahOpen = false
+    elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+        -- fires for our /ca scan and for Auctionator's full scan; read it shortly after
+        C_Timer.After(0.5, ReadReplicate)
+    elseif event == "PLAYER_LOGOUT" then
+        pcall(ScanInventory)
+        pcall(RefreshPrices)
+    end
+end)
+
+for _, e in ipairs({
+    "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_LOGOUT", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
+    "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED",
+    "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED",
+    "CRAFT_SHOW", "CRAFT_UPDATE",
+    "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_LIST_UPDATE",
+}) do
+    pcall(f.RegisterEvent, f, e) -- some events may not exist on this client
+end
+
+SLASH_CRAFTADVISOR1 = "/ca"
+SLASH_CRAFTADVISOR2 = "/craftadvisor"
+SlashCmdList.CRAFTADVISOR = function(msg)
+    msg = (msg or ""):lower()
+    if msg == "update" or msg == "u" then
+        UpdateAll()
+    elseif msg == "scan" then
+        RequestMarketScan()
+    elseif msg == "save" then
+        ScanInventory()
+        RefreshPrices()
+        ReloadUI()
+    elseif msg:match("^top") then
+        TopReport(tonumber(msg:match("%d+")) or 10)
+    else
+        local profs = {}
+        for name, p in pairs(Char().professions) do
+            table.insert(profs, string.format("%s %s/%s (%d recipes)", name, p.rank or "?", p.maxRank or "?", #p.recipes))
+        end
+        print("|cff33ff99CraftAdvisor|r " .. (HasAuctionator() and "Auctionator OK" or "|cffff4444Auctionator not found|r"))
+        print("Professions: " .. (#profs > 0 and table.concat(profs, ", ") or "none scanned - open each profession window"))
+        local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
+        print("Seller tracking: " .. (TrackSellers() and "ON" or "OFF") .. " (settings.json -> addon.trackSellers)")
+        print("Market scan: " .. (m and string.format("%d items, %d min ago", m.itemCount or 0, math.floor((time() - m.time) / 60)) or "none yet"))
+        print("/ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  /ca top [N] - best recipes now;  /ca save - write data to disk (reload)")
+    end
+end
