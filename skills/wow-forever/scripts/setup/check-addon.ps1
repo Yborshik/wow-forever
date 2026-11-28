@@ -32,13 +32,14 @@ $fix = 'run: powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\script
 if (-not (Test-Path $instDir)) { Write-Output "ADDON ACTION: CraftAdvisor is not installed in the game (skill v$skillV) - $fix (first install: restart the client)"; exit 0 }
 $instV = Get-TocVersion $instDir
 
-# file contents (Config.lua is generated per user, so it is not compared)
+# file contents, including Libs\
 $diff = @()
-foreach ($f in Get-ChildItem $skillAddon -File) {
-    if ($f.Name -eq 'Config.lua') { continue }
-    $other = Join-Path $instDir $f.Name
-    if (-not (Test-Path $other)) { $diff += "$($f.Name) missing"; continue }
-    if ((Get-FileHash $f.FullName).Hash -ne (Get-FileHash $other).Hash) { $diff += $f.Name }
+$root = (Resolve-Path $skillAddon).Path
+foreach ($f in Get-ChildItem $skillAddon -File -Recurse) {
+    $rel = $f.FullName.Substring($root.Length + 1)
+    $other = Join-Path $instDir $rel
+    if (-not (Test-Path $other)) { $diff += "$rel missing"; continue }
+    if ((Get-FileHash $f.FullName).Hash -ne (Get-FileHash $other).Hash) { $diff += $rel }
 }
 
 # what the game loaded last

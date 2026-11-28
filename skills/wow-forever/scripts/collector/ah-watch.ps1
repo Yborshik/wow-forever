@@ -72,9 +72,9 @@ while ($true) {
     $s = Read-Settings          # pick up settings edits without restarting
     Test-Launcher
     try {
-        $sync = & (Join-Path $PSScriptRoot '..\setup\sync-config.ps1') -Settings $Settings
-        if ($sync -match 'changed') { Write-Host ''; Write-Host "   $sync" -ForegroundColor Yellow }
-    } catch { Write-Host "   addon config sync failed: $_" -ForegroundColor Red }
+        $arch = @(& (Join-Path $PSScriptRoot 'archive-scans.ps1') -Settings $Settings | Where-Object { $_ -like 'game scan archived*' })
+        foreach ($a in $arch) { Write-Host ''; Write-Host "   $a" -ForegroundColor Green }
+    } catch { Write-Host "   game scan archive failed: $_" -ForegroundColor Red }
     $before = Get-SnapshotUnix $s.DataDir
     $ok = $false
     try { $ok = Invoke-Fetch } catch { Write-Host "   $_" -ForegroundColor Red }

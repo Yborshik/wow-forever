@@ -14,12 +14,10 @@
 
   "ladderLevels": 8,
 
+  "_gameScans": "In-game market scans are archived into dataDir\\game-scans after each Reload: full scan files for gameScanDays, price/seller history for historyDailyDays.",
+  "gameScanDays": 30,
+
   "_watch": "ah-watch (console app): runs fetch every hour at fetchMinute (local clock). The API snapshot appears at about :22 UTC; if it is late, retry every retryMinutes until it shows up.",
   "fetchMinute": 25,
-  "retryMinutes": 5,
-
-  "addon": {
-    "_comment": "Copied into the CraftAdvisor addon (Config.lua) by setup.cmd and ah-watch; /reload in game to apply.",
-    "trackSellers": false
-  }
+  "retryMinutes": 5
 }

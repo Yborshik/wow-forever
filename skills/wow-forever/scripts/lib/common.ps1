@@ -31,6 +31,18 @@ function Get-WfSettings([string]$Path) {
     $cfg
 }
 
+# One writer at a time for the collector (ah-watch and an "analyze -Refresh" can start fetch-ah together,
+# and both would append the same snapshot to history and sales). Named mutex, per Windows session;
+# re-entrant for the same thread, so fetch-ah -> diff-ah in one process is fine. Released when the process
+# ends even without Exit-WfLock (the next one gets AbandonedMutexException, which counts as acquired).
+function Enter-WfLock([string]$Name = 'wow-forever-collector', [int]$TimeoutSec = 600) {
+    $m = New-Object System.Threading.Mutex($false, "Local\$Name")
+    try { $got = $m.WaitOne([TimeSpan]::FromSeconds($TimeoutSec)) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+    if (-not $got) { $m.Dispose(); throw "another collector run has held the lock for over $TimeoutSec s - try again later" }
+    $m
+}
+function Exit-WfLock($Lock) { if ($Lock) { try { $Lock.ReleaseMutex() } catch { }; $Lock.Dispose() } }
+
 # Battle.net API credentials file (never print its secret).
 function Get-BnetApi($cfg) {
     if (-not (Test-Path $cfg.apiConfig)) { throw "No Battle.net API credentials at $($cfg.apiConfig) - a human runs setup.cmd -ApiOnly." }
@@ -46,6 +58,149 @@ function Find-CraftAdvisorFile([string]$WowPath) {
     if (-not $WowPath) { return $null }
     Get-ChildItem (Join-Path $WowPath 'WTF\Account\*\SavedVariables\CraftAdvisor.lua') -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+
+# ---------- Lua SavedVariables parser (compiled C#; ~100x faster than a char-by-char PowerShell loop) ----------
+# Tables become case-insensitive OrderedDictionary (like [ordered]@{}) with string keys; array parts get
+# keys "1","2",...; numbers are [double], plus strings, booleans and $null.
+if (-not ('WfLua' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Globalization; using System.Collections.Specialized;
+public static class WfLua {
+    public static object ParseVar(string s, string name) {
+        var m = System.Text.RegularExpressions.Regex.Match(s, "(?m)^\\s*" + System.Text.RegularExpressions.Regex.Escape(name) + "\\s*=\\s*");
+        if (!m.Success) return null;
+        int i = m.Index + m.Length; return Val(s, ref i);
+    }
+    static void Ws(string s, ref int i) {
+        while (i < s.Length) {
+            char c = s[i];
+            if (char.IsWhiteSpace(c) || c == ',' || c == ';') i++;
+            else if (c == '-' && i + 1 < s.Length && s[i + 1] == '-') { while (i < s.Length && s[i] != '\n') i++; }
+            else break;
+        }
+    }
+    static string Str(string s, ref int i) {
+        char q = s[i++]; var sb = new StringBuilder();
+        while (i < s.Length) {
+            char c = s[i];
+            if (c == q) { i++; break; }
+            if (c != '\\') { sb.Append(c); i++; continue; }
+            char n = s[i + 1]; i += 2;
+            switch (n) {
+                case 'n': sb.Append('\n'); break;
+                case 't': sb.Append('\t'); break;
+                case 'r': sb.Append('\r'); break;
+                case '\n': sb.Append('\n'); break;
+                default:
+                    if (char.IsDigit(n)) {   // \ddd decimal byte
+                        int v = n - '0', k = 1;
+                        while (k < 3 && i < s.Length && char.IsDigit(s[i])) { v = v * 10 + (s[i] - '0'); i++; k++; }
+                        sb.Append((char)v);
+                    } else sb.Append(n);
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+    static object Val(string s, ref int i) {
+        Ws(s, ref i);
+        if (i >= s.Length) throw new FormatException("unexpected end of file");
+        char c = s[i];
+        if (c == '{') return Table(s, ref i);
+        if (c == '"' || c == '\'') return Str(s, ref i);
+        int st = i;
+        while (i < s.Length && (char.IsLetterOrDigit(s[i]) || s[i] == '.' || s[i] == '-' || s[i] == '+')) i++;
+        string w = s.Substring(st, i - st);
+        if (w == "true") return true; if (w == "false") return false; if (w == "nil") return null;
+        double d;
+        if (w.Length > 0 && double.TryParse(w, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
+        throw new FormatException("bad Lua value '" + w + "' at offset " + st);
+    }
+    static OrderedDictionary Table(string s, ref int i) {
+        i++; var t = new OrderedDictionary(StringComparer.OrdinalIgnoreCase); int arr = 1;
+        while (true) {
+            Ws(s, ref i);
+            if (i >= s.Length) throw new FormatException("unclosed table");
+            char c = s[i];
+            if (c == '}') { i++; return t; }
+            if (c == '[') {
+                i++; Ws(s, ref i);
+                object k = Val(s, ref i);
+                string key = k is double ? ((long)Math.Round((double)k)).ToString(CultureInfo.InvariantCulture) : Convert.ToString(k, CultureInfo.InvariantCulture);
+                Ws(s, ref i); i++;   // ']'
+                Ws(s, ref i); i++;   // '='
+                t[key] = Val(s, ref i);
+            } else {
+                t[arr.ToString(CultureInfo.InvariantCulture)] = Val(s, ref i); arr++;
+            }
+        }
+    }
+}
+'@
+}
+# Parses one global (e.g. CraftAdvisorDB) out of a SavedVariables file; $null if it isn't there.
+function Read-LuaSavedVar([string]$Path, [string]$Name) { [WfLua]::ParseVar([IO.File]::ReadAllText($Path), $Name) }
+
+# ---------- archive of in-game market scans ----------
+# The addon keeps only its last few scans (market.latest + market.older). Every scan found there is
+# written once into <dataDir>\game-scans\:
+#   scans\<yyyy-MM-ddTHH-mm-ss>.tsv.gz          the full scan: item, name, n, q, s, min, p25, med, ladder, sellers
+#   scans\<yyyy-MM-ddTHH-mm-ss>-sellers.tsv.gz  per-seller totals (only when seller names were saved)
+#   items-<yyyy-MM>.csv     time,item,min,p25,med,qty,listings,sellers   one line per item per scan (price history)
+#   sellers-<yyyy-MM>.csv   time,seller,listings,qty,value,items         one line per seller per scan
+# Full scan files are kept gameScanDays, the monthly CSVs historyDailyDays. Returns status lines.
+function Write-GzipText([string]$Path, [string]$Text) {
+    $fs = [IO.File]::Create($Path)
+    try { $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Compress)
+        $b = [Text.Encoding]::UTF8.GetBytes($Text); $gz.Write($b, 0, $b.Length); $gz.Dispose() } finally { $fs.Dispose() }
+}
+function Get-GameScanDir([string]$DataDir) { Join-Path $DataDir 'game-scans' }
+function Save-GameScans($Db, $Cfg) {
+    $m = $Db['market']; if (-not $m) { return }
+    $scans = @(); if ($m['older']) { $scans += @($m['older'].Values) }; if ($m['latest']) { $scans += , $m['latest'] }
+    $dir = Get-GameScanDir $Cfg.dataDir; $sdir = Join-Path $dir 'scans'
+    New-Item -ItemType Directory -Force -Path $sdir | Out-Null
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $cut = [DateTimeOffset]::UtcNow.AddDays(-[double]$Cfg.gameScanDays).ToUnixTimeSeconds()
+    $donePath = Join-Path $dir 'archived.txt'   # unix times of scans already archived, one per line
+    $done = @{}; if (Test-Path $donePath) { foreach ($l in [IO.File]::ReadAllLines($donePath)) { if ($l) { $done[$l.Trim()] = $true } } }
+    foreach ($sc in $scans) {
+        $t = [long]$sc['time']; if (-not $t -or -not $sc['items'] -or $done["$t"]) { continue }
+        $stamp = [DateTimeOffset]::FromUnixTimeSeconds($t).LocalDateTime.ToString('yyyy-MM-ddTHH-mm-ss')
+        $file = Join-Path $sdir "$stamp.tsv.gz"
+        $its = $sc['items']; $sel = $sc['sellers']
+        $full = New-Object Text.StringBuilder; $hist = New-Object Text.StringBuilder
+        [void]$full.AppendLine("item`tname`tn`tq`ts`tmin`tp25`tmed`tladder`tsellers")
+        foreach ($id in $its.Keys) { $v = $its[$id]
+            $c = foreach ($k in 'n', 'q', 's', 'min', 'p25', 'med') { if ($null -eq $v[$k]) { '' } else { ([double]$v[$k]).ToString($inv) } }
+            [void]$full.AppendLine(("{0}`t{1}`t{2}`t{3}`t{4}" -f $id, ([string]$v['name'] -replace '[\t\r\n]', ' '), ($c -join "`t"), $v['ladder'], $v['sellers']))
+            [void]$hist.AppendLine(("{0},{1},{2},{3},{4},{5},{6},{7}" -f $t, $id, $c[3], $c[4], $c[5], $c[1], $c[0], $c[2])) }
+        $month = [DateTimeOffset]::FromUnixTimeSeconds($t).LocalDateTime.ToString('yyyy-MM')
+        if ($t -ge $cut) { Write-GzipText $file $full.ToString() }   # older than gameScanDays: history lines only
+        $hf = Join-Path $dir "items-$month.csv"
+        if (-not (Test-Path $hf)) { Set-Content $hf 'time,item,min,p25,med,qty,listings,sellers' -Encoding ASCII }
+        [IO.File]::AppendAllText($hf, $hist.ToString())
+        if ($sel -and $sel.Count) {
+            $sf = New-Object Text.StringBuilder; $sh = New-Object Text.StringBuilder
+            [void]$sf.AppendLine("seller`tlistings`tqty`tvalue`titems")
+            foreach ($n in $sel.Keys) { $g = $sel[$n]
+                $c = foreach ($k in 'listings', 'qty', 'value', 'items') { ([Math]::Round([double]$g[$k])).ToString($inv) }
+                [void]$sf.AppendLine("$n`t$($c -join "`t")"); [void]$sh.AppendLine("$t,$n,$($c -join ',')") }
+            if ($t -ge $cut) { Write-GzipText (Join-Path $sdir "$stamp-sellers.tsv.gz") $sf.ToString() }
+            $shf = Join-Path $dir "sellers-$month.csv"
+            if (-not (Test-Path $shf)) { Set-Content $shf 'time,seller,listings,qty,value,items' -Encoding UTF8 }
+            [IO.File]::AppendAllText($shf, $sh.ToString(), (New-Object Text.UTF8Encoding($false)))
+        }
+        [IO.File]::AppendAllText($donePath, "$t`r`n")
+        "game scan archived: $stamp ($($its.Count) items$(if ($sel) { ", $($sel.Count) sellers" }))"
+    }
+    # retention: full scans gameScanDays, monthly CSVs historyDailyDays
+    $old = (Get-Date).AddDays(-[double]$Cfg.gameScanDays)
+    Get-ChildItem $sdir -Filter '*.gz' | Where-Object { $_.LastWriteTime -lt $old } | Remove-Item -Force
+    $mcut = (Get-Date).AddDays(-[double]$Cfg.historyDailyDays)
+    Get-ChildItem $dir -Filter '*-????-??.csv' | Where-Object { [datetime]::ParseExact($_.BaseName.Substring($_.BaseName.Length - 7), 'yyyy-MM', $null).AddMonths(1) -lt $mcut } |
+        ForEach-Object { Remove-Item $_.FullName -Force; "game scan history pruned: $($_.Name)" }
 }
 
 function Read-GzipFile([string]$Path) {

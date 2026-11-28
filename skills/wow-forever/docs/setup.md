@@ -15,14 +15,14 @@ Read this only when a user needs first-time setup, a re-install or update of the
 
 After a plugin update run `setup.ps1 -AddonOnly -NonInteractive`: it redeploys the addon and re-points the launcher at the new version; a watcher window that is already open says so and must be restarted.
 
-Other setup switches: `-AddonOnly` redeploys the addon and syncs its config; `-ApiOnly` is the human-only API key step; `-SkipApi` skips it. The human-facing guide is `README.md` (Ukrainian).
+Other setup switches: `-AddonOnly` redeploys the addon (and removes files it no longer ships); `-ApiOnly` is the human-only API key step; `-SkipApi` skips it. The human-facing guide is `README.md` (Ukrainian).
 
 ## Requirements
 
 | # | Requirement | What it gives | How to check | If it's missing |
 |---|---|---|---|---|
 | 1 | Setup done | settings, profile and the installed addon | `%USERPROFILE%\wow-forever-ah\settings.json` and `profile.md` exist; `wowPath` is set | run setup (above) |
-| 2 | **CraftAdvisor** data | characters, recipes, skill, bags, bank, gold, in-game prices | `<wowPath>\WTF\Account\*\SavedVariables\CraftAdvisor.lua` has `chars.<Name>.professions.*.scanned` | in game: AH buttons "Scan professions" / "Scan market", then Reload |
+| 2 | **CraftAdvisor** data | characters, recipes, skill, bags, bank, gold, in-game prices | `<wowPath>\WTF\Account\*\SavedVariables\CraftAdvisor.lua` has `chars.<Name>.professions.*.scanned` | in game: CraftAdvisor window (minimap icon or `/ca`) → "Scan professions" / "Scan market" (at the AH), then Reload |
 | 3 | **Auctionator** addon | in-game AH scans; CraftAdvisor reads prices through its API | `<wowPath>\Interface\AddOns\Auctionator\` exists | install it from CurseForge |
 | 4 | **Mastercraft** addon (third-party, used only as a data source) | full Forever recipe catalog: skill to learn, source, skill-up colours, trainers, vendors | `...\AddOns\Mastercraft\RecipeData.lua` etc. exist | install it from CurseForge; without it there are no "what to learn" plans |
 | 5 | **Battle.net API** (optional) | hourly full AH snapshot without logging in | the `apiConfig` file holds `id`, `secret`, `region`, `namespace`, `ruleset` and `house` (≠ 0), and a token request succeeds | `setup.cmd -ApiOnly` (human), then `find-house.ps1 -Save` |

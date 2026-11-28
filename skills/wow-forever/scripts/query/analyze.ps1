@@ -13,6 +13,7 @@
 param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string]$Seller, [int]$Top = 25, [int]$Batch = 1,
       [string[]]$Plan, [switch]$Refresh, [switch]$All, [switch]$MySales, [switch]$Journal, [int]$Days = 30,
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
+$ErrorActionPreference = 'Stop'   # a failed read must stop the report, not print numbers from partial data
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, $AhKeep
 
 if ($Refresh) {
@@ -29,40 +30,8 @@ if (-not $File) {
     if (-not $File) { throw "CraftAdvisor.lua not found under $wow\WTF\Account - run the addon in game and /reload first." }
 }
 
-# ---------- minimal Lua table parser (SavedVariables format) ----------
-$script:s = [IO.File]::ReadAllText($File)
-$script:i = 0
-function Skip-Ws { while ($script:i -lt $script:s.Length) {
-    $c = $script:s[$script:i]
-    if ([char]::IsWhiteSpace($c) -or $c -eq ',' -or $c -eq ';') { $script:i++ }
-    elseif ($c -eq '-' -and $script:s[$script:i+1] -eq '-') { while ($script:i -lt $script:s.Length -and $script:s[$script:i] -ne "`n") { $script:i++ } }
-    else { break } } }
-function Read-Str {
-    $script:i++; $sb = [Text.StringBuilder]::new()
-    while ($true) { $c = $script:s[$script:i]
-        if ($c -eq '\') { $n = $script:s[$script:i+1]; switch ($n) { 'n' { [void]$sb.Append("`n") } default { [void]$sb.Append($n) } }; $script:i += 2 }
-        elseif ($c -eq '"') { $script:i++; break } else { [void]$sb.Append($c); $script:i++ } }
-    $sb.ToString() }
-function Read-Val {
-    Skip-Ws; $c = $script:s[$script:i]
-    if ($c -eq '{') { return Read-Table }
-    if ($c -eq '"') { return Read-Str }
-    $m = [regex]::Match($script:s.Substring($script:i, [Math]::Min(40, $script:s.Length - $script:i)), '^(true|false|nil|-?[\d\.eE\+\-]+)')
-    $script:i += $m.Length; $v = $m.Value
-    if ($v -eq 'true') { return $true }; if ($v -eq 'false') { return $false }; if ($v -eq 'nil') { return $null }
-    return [double]::Parse($v, [Globalization.CultureInfo]::InvariantCulture) }
-function Read-Table {
-    $script:i++; $t = [ordered]@{}; $arr = 1
-    while ($true) { Skip-Ws; $c = $script:s[$script:i]
-        if ($c -eq '}') { $script:i++; return $t }
-        if ($c -eq '[') { $script:i++; Skip-Ws
-            $k = if ($script:s[$script:i] -eq '"') { Read-Str } else { [string][int](Read-Val) }
-            Skip-Ws; $script:i++; Skip-Ws; $script:i++   # ']' '='
-            $t[$k] = Read-Val }
-        else { $t[[string]$arr] = Read-Val; $arr++ } } }
-Skip-Ws
-$null = [regex]::Match($script:s, 'CraftAdvisorDB\s*=\s*'); $script:i = $script:s.IndexOf('{')
-$db = Read-Table
+$db = Read-LuaSavedVar $File 'CraftAdvisorDB'
+if ($db -isnot [Collections.IDictionary]) { throw "No CraftAdvisorDB table in $File - /reload in game so the addon saves its data." }
 
 $items = $db['items']; if (-not $items) { $items = @{} }
 $mk = if ($db['market']) { $db['market']['latest'] } else { $null }
@@ -70,7 +39,12 @@ $mItems = if ($mk) { $mk['items'] } else { @{} }
 $gameItems = $mItems   # in-game scan items keep seller data even when API prices replace $mItems
 $own = @{}; if ($db['chars']) { foreach ($k in $db['chars'].Keys) { $own[($k -split '-')[0]] = $true } }
 function SellerTag($n) { if ($own[$n]) { "$n (you)" } else { $n } }
-$hist = if ($db['market']) { $db['market']['history'] } else { @{} }
+# history lines from the game scan archive (Save-GameScans): $kind = items | sellers, $key = item id | seller name
+function Get-ScanHistory([string]$kind, [string]$key) {
+    if (-not $scanDir -or -not (Test-Path $scanDir)) { return }
+    Get-ChildItem $scanDir -Filter "$kind-*.csv" | Sort-Object Name |
+        Select-String -SimpleMatch ",$key," -Encoding UTF8 | ForEach-Object { $f = $_.Line -split ','; if ($f[1] -ceq $key) { , $f } }
+}
 
 function Name($id) { $id = [string]$id
     if ($items[$id] -and $items[$id]['name']) { return $items[$id]['name'] }
@@ -79,12 +53,15 @@ function Name($id) { $id = [string]$id
 function Age($unix) { if (-not $unix) { return '' }
     $m = [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$unix) / 60)
     if ($m -lt 60) { "$m min ago" } elseif ($m -lt 2880) { "{0}h{1:00} ago" -f [Math]::Floor($m / 60), ($m % 60) } else { "$([Math]::Floor($m / 1440)) days ago" } }
-$tz = [TimeZoneInfo]::Local.BaseUtcOffset; $tzTxt = "local time, UTC{0}{1:hh\:mm}" -f $(if ($tz -lt 0) { '-' } else { '+' }), $tz
+$tz = [TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now); $tzTxt = "local time, UTC{0}{1:hh\:mm}" -f $(if ($tz -lt 0) { '-' } else { '+' }), $tz
 $mSrc = if ($mk) { 'game' } else { $null }   # where $mItems came from: game | API
 # Battle.net API snapshot (fetch-ah.ps1): used instead of the in-game scan when newer
-$ahData = $null
+$ahData = $null; $scanDir = $null
 if (Test-Path $AhSettings) {
-    $ahData = (Get-WfSettings $AhSettings).dataDir
+    $wfCfg = Get-WfSettings $AhSettings
+    $ahData = $wfCfg.dataDir; $scanDir = Get-GameScanDir $ahData
+    # the addon holds only its last few scans: copy new ones into the archive before anything else
+    try { Save-GameScans $db $wfCfg } catch { "WARNING: game scan archive failed: $($_.Exception.Message)" }
     $lp = Join-Path $ahData 'latest.json'
     if (Test-Path $lp) {
         $al = Get-Content $lp -Raw | ConvertFrom-Json
@@ -108,13 +85,14 @@ switch ($mSrc) {
 if ($mk -and $mSrc -eq 'API') { "  (in-game market scan $(LocalT $mk['time']) is older, so not used for prices)" }
 "FALLBACK for items missing from that snapshot: Auctionator prices from $(LocalT $db['pricesUpdated']), $(Age $db['pricesUpdated'])  [src=Auct, may be stale]"
 "Vendor-buy prices for reagents: Auctionator merchant cache  [src=vendor]"
-$invT = ($db['chars'].Values | ForEach-Object { $_['bagsScanned'] } | Measure-Object -Maximum).Maximum
-"Recipes/inventory: CraftAdvisor scan $(LocalT $invT), $(Age $invT)"
+if (-not $db['chars']) { $db['chars'] = [ordered]@{} }   # market scan only, no character scanned yet
+$invT = (@($db['chars'].Values | ForEach-Object { $_['bagsScanned'] } | Where-Object { $_ }) | Measure-Object -Maximum).Maximum
+"Recipes/inventory: " + $(if ($invT) { "CraftAdvisor scan $(LocalT $invT), $(Age $invT)" } else { 'none yet - in game: Scan professions + Reload' })
 ""
 
 if ($Sellers -or $Seller) {
     $ss = if ($mk) { $mk['sellers'] } else { $null }
-    if (-not $ss) { "No seller data: set `"addon`": { `"trackSellers`": true } in settings.json, run setup.ps1 -AddonOnly, /reload in game, then Scan market + Reload."; return }
+    if (-not $ss) { "No seller data: in game open CraftAdvisor (minimap icon or /ca), tick 'Save seller names in market scans', then Scan market + Reload."; return }
     $scanT = [DateTimeOffset]::FromUnixTimeSeconds([long]$mk['time']).LocalDateTime
     if ($Seller) {
         "== $Seller in scan $scanT"
@@ -126,9 +104,9 @@ if ($Sellers -or $Seller) {
                 if ($f[0] -eq $Seller) { [pscustomobject]@{ item = Name $id; id = $id; qty = [int]$f[1]; min = Fmt ([double]$f[2]); listings = [int]$f[3]
                     marketMin = Fmt $gameItems[$id]['min']; marketQty = [int]$gameItems[$id]['q']; share = '{0:P0}' -f ([double]$f[1] / [double]$gameItems[$id]['q']) } } } }
         $rows | Sort-Object qty -Descending | Out-Rows
-        $sh = if ($db['market']['sellerHistory']) { $db['market']['sellerHistory'][$Seller] } else { $null }
-        if ($sh) { "  history (time listings qty value items):"; foreach ($h in $sh.Values) { $f = $h -split ':'
-            "    {0:dd.MM HH:mm}  {1}  {2}  {3}  {4}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$f[0]).LocalDateTime, $f[1], $f[2], (Fmt ([double]$f[3])), $f[4] } }
+        $sh = @(Get-ScanHistory 'sellers' $Seller)
+        if ($sh) { "  history from archived game scans (time listings qty value items):"; foreach ($f in $sh) {
+            "    {0:dd.MM HH:mm}  {1}  {2}  {3}  {4}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$f[0]).LocalDateTime, $f[2], $f[3], (Fmt ([double]$f[4])), $f[5] } }
         "  (only items where this seller is among the top $(10) sellers by quantity are listed)"
         return
     }
@@ -195,8 +173,9 @@ if ($Market) {
             "  sellers in in-game scan (name qty min listings):"
             foreach ($e in ($gi['sellers'] -split ',')) { $f = $e -split ':'; "    {0,-24} {1,6}  {2,8}  {3}" -f (SellerTag $f[0]), $f[1], (Fmt ([double]$f[2])), $f[3] }
         }
-        if ($hist[$id]) { "  history (time min med qty listings):"; foreach ($h in $hist[$id].Values) { $f = $h -split ':'
-            "    {0:dd.MM HH:mm}  {1}  {2}  {3}  {4}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$f[0]).LocalDateTime, (Fmt ([double]$f[1])), (Fmt ([double]$f[2])), $f[3], $f[4] } }
+        $gh = @(Get-ScanHistory 'items' $id)
+        if ($gh) { "  game scan history (time min p25 med qty listings sellers):"; foreach ($f in $gh) {
+            "    {0:dd.MM HH:mm}  {1}  {2}  {3}  {4}  {5}  {6}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$f[0]).LocalDateTime, (Fmt $f[2]), (Fmt $f[3]), (Fmt $f[4]), $f[5], $f[6], $f[7] } }
         if ($ahData) {
             $daily = Get-ChildItem (Join-Path $ahData 'history\daily') -Filter *.csv -ErrorAction SilentlyContinue | Select-String -Pattern "^[^,]+,$id," | ForEach-Object { $_.Line }
             if ($daily) { "  API daily history (date min medAvg qtyAvg listingsAvg):"; $daily | ForEach-Object { $f = $_ -split ','; "    {0}  {1}  {2}  {3}  {4}" -f $f[0], (Fmt ([double]$f[2])), (Fmt ([double]$f[3])), $f[4], $f[5] } }

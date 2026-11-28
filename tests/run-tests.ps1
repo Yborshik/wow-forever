@@ -44,8 +44,40 @@ try {
     Check 'Pct'                 (Pct 110 100) '+10%'
     $cfg = Get-WfSettings $settings
     Check 'settings: missing key gets the template default' $cfg.historyHourlyDays 7
-    Check 'settings: missing addon section defaults to no seller tracking' $cfg.addon.trackSellers $false
+    Check 'settings: new key gameScanDays gets its default' $cfg.gameScanDays 30
     Check 'settings: own values win' ($cfg.endpoints -join ',') 'commodities,items'
+
+    $lk = Enter-WfLock 'wf-test-lock' 5
+    $other = @(& powershell -NoProfile -Command ". '$scripts\lib\common.ps1'; try { `$l = Enter-WfLock 'wf-test-lock' 1; 'got' } catch { 'busy' }")
+    Check 'lock: a second process waits and gives up while it is held' ($other -join '') 'busy'
+    Exit-WfLock $lk
+    $other = @(& powershell -NoProfile -Command ". '$scripts\lib\common.ps1'; try { `$l = Enter-WfLock 'wf-test-lock' 1; 'got' } catch { 'busy' }")
+    Check 'lock: free again after release' ($other -join '') 'got'
+
+    Write-Host 'common.ps1 (Lua SavedVariables parser)'
+    $lp = Join-Path $tmp 'parse.lua'
+    @'
+OtherAddonDB = { ["x"] = 1 }
+CraftAdvisorDB = {
+["s"] = "quote \" backslash \\ newline\
+tab\t dec \65 end",
+["neg"] = -12.5,
+["exp"] = 1e3,
+["t"] = true, ["f"] = false, ["nil"] = nil,
+[12345] = { ["name"] = "Item", }, -- comment with { braces }
+["arr"] = { "a", "b", { 1, 2 }, }, -- [3]
+["Key"] = "case",
+}
+'@ | Set-Content $lp -Encoding ASCII
+    $p = Read-LuaSavedVar $lp 'CraftAdvisorDB'
+    Check 'lua: escapes'            $p['s'] "quote `" backslash \ newline`ntab`t dec A end"
+    Check 'lua: numbers'            "$($p['neg']) $($p['exp'])" '-12.5 1000'
+    Check 'lua: booleans and nil'   "$($p['t']) $($p['f']) $($null -eq $p['nil'])" 'True False True'
+    Check 'lua: numeric keys become strings' $p['12345']['name'] 'Item'
+    Check 'lua: array parts get 1..n'        "$($p['arr']['2']) $($p['arr']['3']['2'])" 'b 2'
+    Check 'lua: keys are case-insensitive like [ordered]@{}' $p['key'] 'case'
+    Check 'lua: picks the named global'      (Read-LuaSavedVar $lp 'OtherAddonDB')['x'] 1
+    Check 'lua: missing global is null'      ($null -eq (Read-LuaSavedVar $lp 'Nope')) $true
 
     # ------------------------------------------------------------------ diff-ah.ps1
     Write-Host 'diff-ah.ps1 (sales estimate)'
@@ -165,8 +197,35 @@ CraftAdvisorDB = {
     CheckMatch 'plan: revenue after the cut'              $out 'Revenue \(AH min, -5%\):\s+19s00c'
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Plan', 'Nope:1')
     CheckMatch 'plan: unknown recipe is one ERROR line' $out "ERROR: 'Nope': no such recipe"
+
+    # ------------------------------------------------------------------ archive-scans.ps1
+    Write-Host 'archive-scans.ps1 (in-game market scans -> files)'
+    $svDir = Join-Path $wow 'WTF\Account\TEST\SavedVariables'; New-Item -ItemType Directory -Force -Path $svDir | Out-Null
+    $sv = Join-Path $svDir 'CraftAdvisor.lua'
+    function Scan($t, $min, $sellers) {
+        $s = if ($sellers) { '["sellers"] = { ["Bob"] = { ["listings"] = 2, ["qty"] = 7, ["value"] = 700, ["items"] = 1, }, },' } else { '' }
+        "{ [`"time`"] = $t, [`"listings`"] = 2, [`"itemCount`"] = 1, [`"items`"] = { [1001] = { [`"name`"] = `"Test Ore`", [`"n`"] = 2, [`"q`"] = 7, [`"s`"] = 1, [`"min`"] = $min, [`"p25`"] = $min, [`"med`"] = 120, [`"ladder`"] = `"${min}:3,120:4`", [`"sellers`"] = `"Bob:7:${min}:2`", }, }, $s }"
+    }
+    $tA = $now - 7200; $tB = $now - 3600
+    "CraftAdvisorDB = {`n[`"market`"] = { [`"latest`"] = $(Scan $tB 110 $true), [`"older`"] = { $(Scan $tA 100 $false), }, },`n}" | Set-Content $sv -Encoding ASCII
+    $out = Run 'collector\archive-scans.ps1' @('-Settings', $settings)
+    Check 'both buffered scans are archived' @($out | Where-Object { $_ -like 'game scan archived*' }).Count 2
+    $gs = Join-Path $data 'game-scans'
+    $itemLines = @(Get-ChildItem $gs -Filter 'items-*.csv' | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) } | Where-Object { $_ -match '^\d' })
+    Check 'one history line per item per scan' $itemLines.Count 2
+    Check 'history line: time,item,min,p25,med,qty,listings,sellers' $itemLines[0] "$tA,1001,100,100,120,7,2,1"
+    Check 'full scan files (+ sellers file for the scan that has them)' @(Get-ChildItem (Join-Path $gs 'scans')).Count 3
+    $out = Run 'collector\archive-scans.ps1' @('-Settings', $settings)
+    CheckMatch 'unchanged file: nothing new' $out 'nothing new'
+    (Get-Item $sv).LastWriteTime = Get-Date   # same scans, newer file: parsed again, nothing duplicated
+    $out = Run 'collector\archive-scans.ps1' @('-Settings', $settings)
+    Check 'a scan is archived only once' @(Get-ChildItem $gs -Filter 'items-*.csv' | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) } | Where-Object { $_ -match '^\d' }).Count 2
+    $out = Run 'query\analyze.ps1' @('-File', $sv, '-AhSettings', $settings, '-Market', '1001')
+    CheckMatch 'analyze -Market shows the archived history' $out '(?s)game scan history.*1s00c.*1s10c'
+    $out = Run 'query\analyze.ps1' @('-File', $sv, '-AhSettings', $settings, '-Seller', 'Bob')
+    CheckMatch 'analyze -Seller shows the archived seller history' $out '(?s)history from archived game scans.*\s2\s+7\s+7s00c\s+1'
 }
-finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+finally { Write-Host "TMP=$tmp"; if (-not $env:WF_KEEP) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 
 Write-Host ''
 if ($script:failed) { Write-Host "$($script:failed) FAILED, $($script:passed) passed" -ForegroundColor Red; exit 1 }

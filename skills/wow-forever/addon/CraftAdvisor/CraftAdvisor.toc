@@ -1,9 +1,13 @@
 ## Interface: 16001
 ## Title: CraftAdvisor
 ## Notes: Exports inventory, recipes and Auctionator prices to SavedVariables for offline craft-profit analysis. /ca
-## Version: 1.2.1
+## Version: 1.3.4
 ## SavedVariables: CraftAdvisorDB
 ## OptionalDeps: Auctionator
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
 
-Config.lua
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
 CraftAdvisor.lua

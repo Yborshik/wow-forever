@@ -27,15 +27,16 @@ CraftAdvisorDB = {
                         output = itemID|nil, minMade, maxMade, cooldown?,
                         reagents = { { id, qty } } } } } } } },
   items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy } },
-  market = {                                   -- our own full AH scan
-    latest = { time, listings, itemCount, seconds,
+  settings = { trackSellers (false), scansToKeep (1-3, default 3), minimap = { hide?, minimapPos? } },  -- set in the in-game window
+  market = {                                   -- our own full AH scans: the newest + a small buffer
+    older? = { <scan>, ... },                  -- previous scans, oldest first (scansToKeep - 1 at most)
+    latest = { time, listings, itemCount, seconds,       -- <scan>:
       items = { [itemID] = { name?, n = listings, q = total qty, s = distinct sellers,
                              min, p25, med,        -- per-unit buyout; p25/med weighted by quantity
                              ladder = "price:qty,price:qty,...",   -- first 8 price levels
                              sellers? = "name:qty:minUnit:listings,..." } },   -- top 10 by qty, only with tracking
       sellers? = { [name] = { listings, qty, value (listed copper), items } } },   -- only with tracking
-    history = { [itemID] = { "unixtime:min:med:qty:listings", ... } },   -- ≤1 point/hour, last 40
-    sellerHistory? = { [name] = { "unixtime:listings:qty:value:items", ... } },  -- top 200 sellers per scan
+    -- (before 1.3: history / sellerHistory lived here; the addon deletes them on load, the archive below replaces them)
   },
   mySales = { { kind, item, qty, price, net, cut, id?, t, exp, char } },   -- own AH mails, see "Own AH results"
   ahLog = { { t, char, kind, id?, item?, qty?, unit?, price?, bid?, deposit?, duration?, auction?, ok?, bidOnly?, from?, subject? } },  -- live actions
@@ -46,7 +47,7 @@ All money values are in copper (1g = 10000c). `ah` is Auctionator's latest price
 
 ## Seller tracking
 
-**Opt-in** via `settings.json` → `"addon": { "trackSellers": true }` (default false for people the skill is shared with). The addon can't read files, so `sync-config.ps1` writes the `addon` section into `Interface\AddOns\CraftAdvisor\Config.lua` (global `CraftAdvisor_Config`). It runs from `setup.cmd` and on every `ah-watch` cycle, or you can run it directly. The game applies it on `/reload`. There is no in-game toggle; `/ca` shows the current state. Without it only the seller *count* is stored. Names come only from in-game scans; the Battle.net API has none.
+**Opt-in, in game:** the CraftAdvisor window (minimap icon or `/ca`) → "Save seller names in market scans" (`CraftAdvisorDB.settings.trackSellers`, default false for people the skill is shared with). It applies to the next market scan. Without it only the seller *count* is stored. Names come only from in-game scans; the Battle.net API has none. Scripts can't change addon settings (the game owns the file); tell the user where to click.
 - Reports: `analyze.ps1 -Sellers [-Top N]` (biggest sellers by listed value, with the user's own characters marked "(you)"), `-Seller <Name>` (what they list, their share of each item's quantity, and history), and `-Market <ids>` also lists sellers per item.
 - Use it for competition: who dominates a market, who undercuts, and whether a market is one big seller (risky to enter) or many small ones. Don't use it to single out or harass players. Present it as market structure.
 
@@ -54,11 +55,18 @@ All money values are in copper (1g = 10000c). `ah` is Auctionator's latest price
 - `C_AuctionHouse.ReplicateItems()` returns **every listing at once**. The server allows it once per 15 min.
 - CraftAdvisor reads the replicate list on `REPLICATE_ITEM_LIST_UPDATE`, so it gets data from **Auctionator's full scan as well** as from its own `/ca scan` (run at an open AH). The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
 - Prefer `market.latest` over `items[].ah`: it has depth (q, n, s) and median, so outliers can be spotted. `items[].ah` is just Auctionator's last minimum.
+- One scan of the whole AH (~7000 items) is ~1.7 MB in `CraftAdvisor.lua` (~2x with seller names). So the addon keeps only `scansToKeep` scans (`latest` + `older`, the buffer covers scans made without a Reload in between), and the scripts archive them.
+
+### Game scan archive
+`archive-scans.ps1` (every `ah-watch` cycle) and `analyze.ps1` (every start) copy each scan still in the file into `dataDir\game-scans\`, once per scan time (`archived.txt`):
+- `scans\<yyyy-MM-ddTHH-mm-ss>.tsv.gz`: the full scan (`item name n q s min p25 med ladder sellers`), ~200 KB; `...-sellers.tsv.gz` with per-seller totals when names were saved. Kept `gameScanDays` (30).
+- `items-<yyyy-MM>.csv`: `time,item,min,p25,med,qty,listings,sellers`, one line per item per scan (~300 KB per scan); `sellers-<yyyy-MM>.csv`: `time,seller,listings,qty,value,items`. Kept `historyDailyDays`. `analyze.ps1 -Market` / `-Seller` print this history.
+- A scan that drops out of the addon's buffer before any script ran (more scans than `scansToKeep` between two runs with the game file saved) is lost; that is rare.
 
 ## AH collector (built 2026-11-28)
 
 Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE%\wow-forever-ah\` (created by `setup.cmd` from `settings.template.json`).
-- **`settings.json`** (user-editable): `wowPath` (the `_forever_` folder), `apiConfig` (path to the credentials), `dataDir`, `endpoints` (`commodities`, `items`), **`rawRetentionDays`** (default 2), `historyHourlyDays` (7; older hourly data is compacted to daily), `historyDailyDays` (365), `ladderLevels` (8), for the watcher `fetchMinute` (25) and `retryMinutes` (5), and `addon.*` (synced into the addon, e.g. `addon.trackSellers`). Change values here; never hard-code them in scripts.
+- **`settings.json`** (user-editable): `wowPath` (the `_forever_` folder), `apiConfig` (path to the credentials), `dataDir`, `endpoints` (`commodities`, `items`), **`rawRetentionDays`** (default 2), `historyHourlyDays` (7; older hourly data is compacted to daily), `historyDailyDays` (365), `ladderLevels` (8), for the watcher `fetchMinute` (25) and `retryMinutes` (5), and `gameScanDays` (30, full in-game scan files). Change values here; never hard-code them in scripts. Addon settings are not here: they live in the game (`CraftAdvisorDB.settings`). An `addon` section left in an older settings.json is ignored.
 - **`fetch-ah.ps1`** does one run (about 20 s). If the newest snapshot it has is less than 1 h old (by its `Last-Modified` in `state.json`), it exits at once without any network call, because Blizzard publishes only one snapshot per hour. After that it asks with `If-Modified-Since`, so a run with nothing new costs about 1 s. `-Force` skips both checks and re-downloads.
 - **`ah-watch.cmd` / `ah-watch.ps1`** is a console app that the user runs by double-click. It fetches immediately, then every hour at `fetchMinute`. If the snapshot is over 62 min old, it retries every `retryMinutes`, backs off on errors, and re-reads the settings each cycle. It shows a live countdown; Ctrl+C stops it. It runs the fetch as a child process, so memory is freed each cycle.
 - Hourly collection is done by the user running the launcher `%USERPROFILE%\wow-forever-ah\ah-watch.cmd` (written by setup; it calls the skill's `ah-watch.cmd` at its current path, and a running watcher warns when a newer version was installed). There is no Task Scheduler task; ask before creating one.

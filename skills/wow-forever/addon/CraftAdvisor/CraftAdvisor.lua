@@ -283,23 +283,39 @@ end
 -- listing at once (server limit: once per 15 min). We read the replicate list
 -- whenever it arrives - from our /ca scan or from Auctionator's full scan.
 -- Per item we store depth (listings, quantity, sellers count) and price
--- points; seller names are stored only with addon.trackSellers (opt-in).
+-- points; seller names are stored only with the "Save seller names" setting.
+-- The addon keeps only the last few scans (market.latest + market.older);
+-- the skill's scripts archive every scan into separate files after a Reload,
+-- so history lives outside the game and this file stays small.
 ---------------------------------------------------------------------------
-local MAX_HISTORY = 40
 local MAX_ITEM_SELLERS = 10      -- per item: the biggest sellers kept by name
-local MAX_SELLER_HISTORY = 200   -- per scan: history points only for the top sellers by value
+local MAX_SCANS = 3              -- upper limit of the scansToKeep setting
 
--- Seller tracking is opt-in: settings.json -> "addon": { "trackSellers": true }, synced into Config.lua
-local function TrackSellers()
-    return type(CraftAdvisor_Config) == "table" and CraftAdvisor_Config.trackSellers == true
+-- Settings: changed in the CraftAdvisor window, stored in CraftAdvisorDB.settings
+local DEFAULTS = { trackSellers = false, scansToKeep = 3 }
+local function Settings()
+    local s = CraftAdvisorDB.settings
+    if type(s) ~= "table" then s = {}; CraftAdvisorDB.settings = s end
+    for k, v in pairs(DEFAULTS) do if s[k] == nil then s[k] = v end end
+    if type(s.minimap) ~= "table" then s.minimap = {} end   -- LibDBIcon position / hidden
+    return s
 end
+local function TrackSellers() return Settings().trackSellers == true end
+local function ScansToKeep() return math.max(1, math.min(MAX_SCANS, math.floor(tonumber(Settings().scansToKeep) or MAX_SCANS))) end
+
 local ahOpen, marketBusy, scanRequested = false, false, false
-local marketProgress, scanRequestedAt = 0, 0 -- for the progress bar on the AH buttons
+local marketProgress, scanRequestedAt = 0, 0 -- for the progress bar in the CraftAdvisor window
 
 local function Market()
     CraftAdvisorDB.market = CraftAdvisorDB.market or {}
-    CraftAdvisorDB.market.history = CraftAdvisorDB.market.history or {}
     return CraftAdvisorDB.market
+end
+
+-- number of scans held in the file now (latest + older)
+local function ScansHeld()
+    local m = CraftAdvisorDB.market
+    if not (m and m.latest) then return 0 end
+    return 1 + #(m.older or {})
 end
 
 -- price at which `share` of the total quantity is reached (prices sorted asc)
@@ -368,48 +384,39 @@ local function FinishMarket(acc, numListings, startedAt)
         }
         items[id] = st
         itemCount = itemCount + 1
-        -- history: one point per item per hour at most
-        local h = m.history[id] or {}
-        local last = h[#h]
-        local lastT = last and tonumber(last:match("^(%d+)")) or 0
-        if now - lastT >= 3600 then
-            table.insert(h, string.format("%d:%d:%d:%d:%d", now, st.min, st.med, st.q, st.n))
-            while #h > MAX_HISTORY do table.remove(h, 1) end
-            m.history[id] = h
-        end
     end
-    m.latest = { time = now, listings = numListings, itemCount = itemCount, seconds = now - startedAt, items = items }
-    if track then
-        m.latest.sellers = bySeller
-        -- seller history: top sellers by listed value, one point per seller per hour
-        local ranked = {}
-        for name, g in pairs(bySeller) do table.insert(ranked, { name, g }) end
-        table.sort(ranked, function(x, y) return x[2].value > y[2].value end)
-        m.sellerHistory = m.sellerHistory or {}
-        for i = 1, math.min(MAX_SELLER_HISTORY, #ranked) do
-            local name, g = ranked[i][1], ranked[i][2]
-            local h = m.sellerHistory[name] or {}
-            local last = h[#h]
-            local lastT = last and tonumber(last:match("^(%d+)")) or 0
-            if now - lastT >= 3600 then
-                table.insert(h, string.format("%d:%d:%d:%d:%d", now, g.listings, g.qty, math.floor(g.value + 0.5), g.items))
-                while #h > MAX_HISTORY do table.remove(h, 1) end
-                m.sellerHistory[name] = h
-            end
-        end
-    else
-        m.latest.sellers = nil
-    end
+    -- the previous scan moves to market.older (oldest first) until the buffer is full;
+    -- the scripts archive each scan by its time, so a scan dropped here after a Reload is not lost
+    local older = m.older or {}
+    if m.latest then table.insert(older, m.latest) end
+    while #older > ScansToKeep() - 1 do table.remove(older, 1) end
+    m.older = (#older > 0) and older or nil
+    m.latest = { time = now, listings = numListings, itemCount = itemCount, seconds = now - startedAt, items = items,
+                 sellers = track and bySeller or nil }
     marketBusy = false
     print(string.format("|cff33ff99CraftAdvisor|r market scan saved: %d listings, %d items.", numListings, itemCount))
     StaticPopup_Show("CRAFTADVISOR_SAVE")
 end
 
+-- REPLICATE_ITEM_LIST_UPDATE fires many times for one full scan (again each time the client loads
+-- info for more items), so read the list only once per ReplicateItems() request - ours or Auctionator's
+-- (hooked below), like Auctionator does. Otherwise the same 400k listings are re-read in a loop.
+local replicatePending = false
+local function HookReplicate()
+    if C_AuctionHouse and C_AuctionHouse.ReplicateItems then
+        hooksecurefunc(C_AuctionHouse, "ReplicateItems", function() replicatePending = true end)
+    end
+end
+
 local function ReadReplicate()
-    if marketBusy then return end
+    if marketBusy or not replicatePending then return end
     local AH = C_AuctionHouse
     local n = AH and AH.GetNumReplicateItems and AH.GetNumReplicateItems() or 0
-    if n == 0 then return end
+    if n == 0 then   -- keep waiting for the real data
+        if scanRequested then print("CraftAdvisor: the server answered the full-scan request with an empty list.") end
+        return
+    end
+    replicatePending = false
     marketBusy = true
     marketProgress = 0
     scanRequested = false
@@ -450,25 +457,38 @@ local function ReadReplicate()
     end)
 end
 
+-- The server allows one full scan per 15 min, counted from the REQUEST (like Auctionator does), and
+-- a request made too early may itself restart that timer. So count from the newest of: our last
+-- request, our last finished scan, and Auctionator's last full-scan request.
+local SCAN_LIMIT, SCAN_WAIT = 15 * 60, 120
+local function LastScanRequest()
+    local m = CraftAdvisorDB.market or {}
+    local t = math.max(tonumber(m.lastRequest) or 0, (m.latest and tonumber(m.latest.time)) or 0)
+    local st = type(Auctionator) == "table" and type(Auctionator.SavedState) == "table" and Auctionator.SavedState
+    if st and tonumber(st.TimeOfLastReplicateScan) then t = math.max(t, tonumber(st.TimeOfLastReplicateScan)) end
+    return t
+end
+
 local function RequestMarketScan()
     if not ahOpen then return print("CraftAdvisor: open the auction house first") end
     if marketBusy then return print("CraftAdvisor: market scan already running") end
     if not (C_AuctionHouse and C_AuctionHouse.ReplicateItems) then
         return print("CraftAdvisor: this client has no full-scan API")
     end
-    local m = Market()
-    local since = time() - ((m.latest and m.latest.time) or 0)
-    if since < 15 * 60 then
-        print(string.format("CraftAdvisor: last full scan was %d min ago; the server allows one per 15 min - the request may return nothing.", math.floor(since / 60)))
+    local left = SCAN_LIMIT - (time() - LastScanRequest())
+    if left > 0 then
+        print(string.format("CraftAdvisor: the last full-scan request was under 15 min ago - the server will likely send nothing. Next try in %d:%02d.", math.floor(left / 60), left % 60))
     end
+    local m = Market()
+    m.lastRequest = time()
     scanRequested = true
     scanRequestedAt = time()
     C_AuctionHouse.ReplicateItems()
-    print("|cff33ff99CraftAdvisor|r full AH scan requested - keep the AH open (can take up to a minute)...")
-    C_Timer.After(60, function()
+    print("|cff33ff99CraftAdvisor|r full AH scan requested - keep the AH open (usually under a minute)...")
+    C_Timer.After(SCAN_WAIT, function()
         if scanRequested and not marketBusy then
             scanRequested = false
-            print("|cffff4444CraftAdvisor|r no scan data from the server (15-min limit?). Try again later or use Auctionator's full scan.")
+            print("|cffff4444CraftAdvisor|r no scan data from the server in 2 min (15-min limit?). If it still arrives while the AH is open, it is read anyway. Next try after 15 min.")
         end
     end)
 end
@@ -557,28 +577,24 @@ local function UpdateAll()
 end
 
 ---------------------------------------------------------------------------
--- Buttons on the auction house window (no slash commands needed)
+-- Scan buttons state (they live in the CraftAdvisor window, not on the AH frame)
 ---------------------------------------------------------------------------
-local ahButtons
-
 local function MarketCooldown()
-    local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
-    local left = m and (15 * 60 - (time() - m.time)) or 0
+    local left = SCAN_LIMIT - (time() - LastScanRequest())
     return left > 0 and left or 0
 end
 
-local function RefreshAHButtons()
-    if not ahButtons then return end
-    local scan, prof, bar = ahButtons.scan, ahButtons.prof, ahButtons.bar
+-- scan / professions buttons + progress bar of the CraftAdvisor window
+local function RefreshScanButtons(scan, prof, bar)
     if marketBusy then
         scan:SetText(string.format("Reading AH %d%%", math.floor(marketProgress * 100))); scan:Disable()
         bar:SetStatusBarColor(0.2, 0.8, 0.3); bar:SetValue(marketProgress); bar:Show()
     elseif scanRequested then
         -- the server gives no progress while preparing the snapshot: show elapsed time
-        -- and a bar that creeps toward 60 s (the timeout)
+        -- and a bar that creeps toward SCAN_WAIT (the timeout)
         local waited = time() - scanRequestedAt
         scan:SetText(string.format("Waiting for server %ds", waited)); scan:Disable()
-        bar:SetStatusBarColor(0.9, 0.7, 0.1); bar:SetValue(math.min(waited / 60, 1)); bar:Show()
+        bar:SetStatusBarColor(0.9, 0.7, 0.1); bar:SetValue(math.min(waited / SCAN_WAIT, 1)); bar:Show()
     elseif updating then
         bar:SetStatusBarColor(0.3, 0.6, 1); bar:SetValue(profTotal > 0 and (profIndex - 1) / profTotal or 0); bar:Show()
     else
@@ -591,35 +607,38 @@ local function RefreshAHButtons()
         else
             scan:SetText("Scan market")
         end
-        scan:Enable() -- still clickable: Auctionator's scan may have reset the server timer differently
+        if ahOpen then scan:Enable() else scan:Disable() end -- at the AH still clickable during the cooldown: Auctionator's scan may have reset the server timer differently
     end
     if updating then prof:SetText(string.format("Professions %d/%d", profIndex, profTotal)); prof:Disable() else prof:SetText("Scan professions"); prof:Enable() end
 end
 
+-- text may be a function, so the tooltip shows current settings
 local function Tooltip(btn, title, text)
     btn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(title)
-        GameTooltip:AddLine(text, 1, 1, 1, true)
+        GameTooltip:AddLine(type(text) == "function" and text() or text, 1, 1, 1, true)
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
-local function CreateAHButtons()
-    if ahButtons or not AuctionHouseFrame then return end
-    local holder = CreateFrame("Frame", nil, AuctionHouseFrame)
-    holder:SetSize(330, 32)
-    holder:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "TOPRIGHT", -20, 2)
+local SCAN_TIP = function()
+    return "Full snapshot of the auction house for Claude's analysis (depth, prices, sellers).\n" ..
+        "Server allows one per 15 min. Auctionator's full scan is captured automatically too.\n" ..
+        "Seller names: " .. (TrackSellers() and "saved" or "not saved") .. " (CraftAdvisor window: minimap icon or /ca).\n" ..
+        "Keep the AH open until it finishes, then press Reload."
+end
+local PROF_TIP = "Opens each profession window for a moment, reads recipes and bags, then offers Reload."
 
-    local scan = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
-    scan:SetSize(170, 22)
-    scan:SetPoint("TOPRIGHT")
+local function SaveAndReload()
+    pcall(ScanInventory)
+    pcall(RefreshPrices)
+    ReloadUI()
+end
 
-    -- progress bar under the buttons (hidden when idle)
-    local bar = CreateFrame("StatusBar", nil, holder)
-    bar:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 4, 1)
-    bar:SetPoint("BOTTOMRIGHT", holder, "BOTTOMRIGHT", -4, 1)
+local function ProgressBar(parent)
+    local bar = CreateFrame("StatusBar", nil, parent)
     bar:SetHeight(6)
     bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     bar:SetMinMaxValues(0, 1)
@@ -627,27 +646,184 @@ local function CreateAHButtons()
     bg:SetAllPoints()
     bg:SetColorTexture(0, 0, 0, 0.6)
     bar:Hide()
-    scan:SetScript("OnClick", RequestMarketScan)
-    Tooltip(scan, "CraftAdvisor: Scan market",
-        "Full snapshot of the auction house for Claude's analysis (depth, sellers, history).\n" ..
-        "Server allows one per 15 min. Auctionator's full scan is captured automatically too.\n" ..
-        "Seller names: " .. (TrackSellers() and "saved" or "not saved") .. " (settings.json -> addon.trackSellers).\n" ..
-        "Keep the AH open until it finishes, then press Reload.")
+    return bar
+end
 
-    local prof = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
-    prof:SetSize(150, 22)
-    prof:SetPoint("RIGHT", scan, "LEFT", -6, 0)
-    prof:SetScript("OnClick", UpdateAll)
-    Tooltip(prof, "CraftAdvisor: Scan professions",
-        "Opens each profession window for a moment, reads recipes and bags, then offers Reload.")
 
-    ahButtons = { holder = holder, scan = scan, prof = prof, bar = bar }
+---------------------------------------------------------------------------
+-- CraftAdvisor window (minimap icon or /ca): actions, status, settings
+---------------------------------------------------------------------------
+local win
+
+local function AgoText(t)
+    if not t then return "never" end
+    local m = math.floor((time() - t) / 60)
+    if m < 60 then return m .. " min ago" end
+    if m < 2880 then return string.format("%dh%02d ago", math.floor(m / 60), m % 60) end
+    return math.floor(m / 1440) .. " days ago"
+end
+
+local function StatusLines()
+    local lines = {}
+    table.insert(lines, "v" .. tostring(CraftAdvisorDB.addonVersion) .. "   " ..
+        (HasAuctionator() and "|cff33ff99Auctionator OK|r" or "|cffff4444Auctionator not found|r"))
+    local profs = {}
+    for name, p in pairs(Char().professions or {}) do
+        table.insert(profs, string.format("%s %s/%s", name, p.rank or "?", p.maxRank or "?"))
+    end
+    table.insert(lines, "Professions: " .. (#profs > 0 and table.concat(profs, ", ") or "none scanned yet"))
+    table.insert(lines, "Bags: scanned " .. AgoText(Char().bagsScanned))
+    local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
+    table.insert(lines, "Market scan: " .. (m and string.format("%s, %d items", AgoText(m.time), m.itemCount or 0) or "none yet") ..
+        string.format("  (%d/%d kept)", ScansHeld(), ScansToKeep()))
+    table.insert(lines, string.format("Logged: %d auction mails, %d AH actions", #(CraftAdvisorDB.mySales or {}), #(CraftAdvisorDB.ahLog or {})))
+    return table.concat(lines, "\n")
+end
+
+local function RefreshWindow()
+    if not (win and win:IsShown()) then return end
+    RefreshScanButtons(win.scan, win.prof, win.bar)
+    win.status:SetText(StatusLines())
+    win.sellers:SetChecked(TrackSellers())
+    win.keepText:SetText(tostring(ScansToKeep()))
+    if ScansToKeep() <= 1 then win.keepMinus:Disable() else win.keepMinus:Enable() end
+    if ScansToKeep() >= MAX_SCANS then win.keepPlus:Disable() else win.keepPlus:Enable() end
+end
+
+local function Button(parent, text, width, onClick, tipTitle, tip)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(width, 22)
+    b:SetText(text)
+    b:SetScript("OnClick", function() onClick(); RefreshWindow() end)
+    if tipTitle then Tooltip(b, tipTitle, tip) end
+    return b
+end
+
+local function CreateWindow()
+    local ok, w = pcall(CreateFrame, "Frame", "CraftAdvisorFrame", UIParent, "BasicFrameTemplateWithInset")
+    if not ok then   -- fallback: plain dark panel with a close button
+        w = CreateFrame("Frame", "CraftAdvisorFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        if w.SetBackdrop then
+            w:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 24, insets = { left = 6, right = 6, top = 6, bottom = 6 } })
+        end
+        local close = CreateFrame("Button", nil, w, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", -2, -2)
+    end
+    w:SetSize(340, 330)
+    w:SetPoint("CENTER")
+    w:SetFrameStrata("DIALOG")
+    w:SetClampedToScreen(true)
+    w:SetMovable(true)
+    w:EnableMouse(true)
+    w:RegisterForDrag("LeftButton")
+    w:SetScript("OnDragStart", w.StartMoving)
+    w:SetScript("OnDragStop", w.StopMovingOrSizing)
+    table.insert(UISpecialFrames, "CraftAdvisorFrame")   -- Esc closes it
+    w:Hide()
+
+    local title = w:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", 0, -6)
+    title:SetText("CraftAdvisor")
+
+    -- actions
+    w.prof = Button(w, "Scan professions", 150, UpdateAll, "Scan professions", PROF_TIP)
+    w.prof:SetPoint("TOPLEFT", 16, -34)
+    w.scan = Button(w, "Scan market", 150, RequestMarketScan, "Scan market", function() return SCAN_TIP() .. "\nOnly at the auction house." end)
+    w.scan:SetPoint("LEFT", w.prof, "RIGHT", 8, 0)
+    local top = Button(w, "Top recipes", 150, function() TopReport(10) end, "Top recipes",
+        "Prints the 10 most profitable recipes you know into chat (Auctionator prices).")
+    top:SetPoint("TOPLEFT", w.prof, "BOTTOMLEFT", 0, -6)
+    local save = Button(w, "Save + Reload", 150, SaveAndReload, "Save + Reload",
+        "Writes everything to disk (the game does it only on Reload / logout), so Claude sees fresh data.")
+    save:SetPoint("LEFT", top, "RIGHT", 8, 0)
+    w.bar = ProgressBar(w)
+    w.bar:SetPoint("TOPLEFT", top, "BOTTOMLEFT", 2, -6)
+    w.bar:SetPoint("RIGHT", save, "RIGHT", -2, 0)
+
+    -- status
+    local hdr = w:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hdr:SetPoint("TOPLEFT", top, "BOTTOMLEFT", 0, -22)
+    hdr:SetText("Status")
+    w.status = w:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    w.status:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -4)
+    w.status:SetWidth(308)
+    w.status:SetJustifyH("LEFT")
+    w.status:SetSpacing(2)
+
+    -- settings
+    local shdr = w:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    shdr:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -92)
+    shdr:SetText("Settings")
+    local cb = CreateFrame("CheckButton", nil, w, "UICheckButtonTemplate")
+    cb:SetSize(24, 24)
+    cb:SetPoint("TOPLEFT", shdr, "BOTTOMLEFT", -4, -2)
+    local cbText = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cbText:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    cbText:SetText("Save seller names in market scans")
+    cb:SetScript("OnClick", function(self) Settings().trackSellers = self:GetChecked() and true or false; RefreshWindow() end)
+    Tooltip(cb, "Save seller names", "Who sells what, for Claude's seller analysis. Applies to the next market scan; makes the saved file about twice as big.")
+    w.sellers = cb
+
+    local keepLbl = w:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    keepLbl:SetPoint("TOPLEFT", cb, "BOTTOMLEFT", 4, -8)
+    keepLbl:SetText("Market scans kept until Reload:")
+    w.keepMinus = CreateFrame("Button", nil, w, "UIPanelButtonTemplate")
+    w.keepMinus:SetSize(22, 20)
+    w.keepMinus:SetPoint("LEFT", keepLbl, "RIGHT", 8, 0)
+    w.keepMinus:SetText("-")
+    w.keepText = w:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    w.keepText:SetPoint("LEFT", w.keepMinus, "RIGHT", 8, 0)
+    w.keepPlus = CreateFrame("Button", nil, w, "UIPanelButtonTemplate")
+    w.keepPlus:SetSize(22, 20)
+    w.keepPlus:SetPoint("LEFT", w.keepText, "RIGHT", 8, 0)
+    w.keepPlus:SetText("+")
+    w.keepMinus:SetScript("OnClick", function() Settings().scansToKeep = ScansToKeep() - 1; RefreshWindow() end)
+    w.keepPlus:SetScript("OnClick", function() Settings().scansToKeep = ScansToKeep() + 1; RefreshWindow() end)
+    local keepTip = "How many market scans the addon holds in its saved file. After a Reload the skill's scripts copy every scan " ..
+        "into its own file, so 1 is enough if you Reload after each scan; more protects scans made without a Reload. " ..
+        "Each scan adds about 2 MB (4 MB with seller names)."
+    Tooltip(w.keepMinus, "Market scans kept", keepTip)
+    Tooltip(w.keepPlus, "Market scans kept", keepTip)
+    local note = w:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    note:SetPoint("TOPLEFT", keepLbl, "BOTTOMLEFT", 0, -10)
+    note:SetWidth(308)
+    note:SetJustifyH("LEFT")
+    note:SetText("Settings are saved on Reload / logout. /ca help - chat commands.")
+
     local elapsed = 0
-    holder:SetScript("OnUpdate", function(_, dt)
+    w:SetScript("OnShow", RefreshWindow)
+    w:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
-        if elapsed >= 0.5 then elapsed = 0; RefreshAHButtons() end
+        if elapsed >= 0.5 then elapsed = 0; RefreshWindow() end
     end)
-    RefreshAHButtons()
+    return w
+end
+
+local function ToggleWindow()
+    if not win then win = CreateWindow() end
+    if win:IsShown() then win:Hide() else win:Show() end
+end
+
+-- minimap icon through LibDBIcon (the same round button as Questie and most other addons)
+local function SetupMinimap()
+    local ldb = LibStub and LibStub("LibDataBroker-1.1", true)
+    local icon = LibStub and LibStub("LibDBIcon-1.0", true)
+    if not (ldb and icon) or icon:IsRegistered(ADDON) then return end
+    local obj = ldb:NewDataObject(ADDON, {
+        type = "launcher",
+        text = ADDON,
+        icon = "Interface\\Icons\\INV_Misc_Coin_01",
+        OnClick = function() ToggleWindow() end,
+        OnTooltipShow = function(tt)
+            tt:AddLine(ADDON)
+            local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
+            tt:AddLine("Market scan: " .. (m and AgoText(m.time) or "none yet"), 1, 1, 1)
+            tt:AddLine("Bags: " .. AgoText(Char().bagsScanned), 1, 1, 1)
+            tt:AddLine("Click: open the menu. Drag: move the icon.", 0.6, 0.6, 0.6)
+        end,
+    })
+    icon:Register(ADDON, obj, Settings().minimap)
 end
 
 ---------------------------------------------------------------------------
@@ -859,6 +1035,9 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
         local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
         CraftAdvisorDB.addonVersion = meta and meta(ADDON, "Version") or "?"
         CraftAdvisorDB.addonLoaded = time()
+        Settings()
+        -- before 1.3 the addon kept per-item price history in the file; the scripts keep it now
+        if CraftAdvisorDB.market then CraftAdvisorDB.market.history = nil; CraftAdvisorDB.market.sellerHistory = nil end
     elseif event == "PLAYER_LOGIN" then
         local realm = GetRealmName()
         charKey = UnitName("player") .. ((realm and realm ~= "") and ("-" .. realm) or "")
@@ -869,6 +1048,8 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
             CraftAdvisorDB.chars[UnitName("player") .. "-"] = nil
         end
         pcall(HookActions)
+        pcall(HookReplicate)
+        pcall(SetupMinimap)
         Char().class = select(2, UnitClass("player"))
         Char().level = UnitLevel("player")
         ScanInventory()
@@ -885,7 +1066,6 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
         Soon(ScanCraft)
     elseif event == "AUCTION_HOUSE_SHOW" then
         ahOpen = true
-        C_Timer.After(0, function() pcall(CreateAHButtons) end) -- AuctionHouseFrame is load-on-demand
     elseif event == "AUCTION_HOUSE_CLOSED" then
         ahOpen = false
     elseif event == "OWNED_AUCTIONS_UPDATED" then
@@ -905,8 +1085,8 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
         Soon(SafeScanMail)
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
-        -- fires for our /ca scan and for Auctionator's full scan; read it shortly after
-        C_Timer.After(0.5, ReadReplicate)
+        -- our scan or Auctionator's full scan; read once, shortly after the first event (see ReadReplicate)
+        if replicatePending and not marketBusy then C_Timer.After(0.5, ReadReplicate) end
     elseif event == "PLAYER_LOGOUT" then
         pcall(ScanInventory)
         pcall(RefreshPrices)
@@ -930,27 +1110,27 @@ SLASH_CRAFTADVISOR1 = "/ca"
 SLASH_CRAFTADVISOR2 = "/craftadvisor"
 SlashCmdList.CRAFTADVISOR = function(msg)
     msg = (msg or ""):lower()
-    if msg == "update" or msg == "u" then
+    if msg == "" then
+        ToggleWindow()
+    elseif msg == "update" or msg == "u" then
         UpdateAll()
     elseif msg == "scan" then
         RequestMarketScan()
     elseif msg == "save" then
-        ScanInventory()
-        RefreshPrices()
-        ReloadUI()
+        SaveAndReload()
     elseif msg:match("^top") then
         TopReport(tonumber(msg:match("%d+")) or 10)
+    elseif msg == "minimap" then
+        local s, icon = Settings(), LibStub and LibStub("LibDBIcon-1.0", true)
+        s.minimap.hide = not s.minimap.hide
+        if icon then if s.minimap.hide then icon:Hide(ADDON) else icon:Show(ADDON) end end
+        print("CraftAdvisor: minimap icon " .. (s.minimap.hide and "hidden (/ca minimap to show it again)" or "shown"))
+    elseif msg == "status" then
+        print("|cff33ff99CraftAdvisor|r")
+        for line in StatusLines():gmatch("[^\n]+") do print(line) end
+        print("Seller names: " .. (TrackSellers() and "saved" or "not saved") .. ";  market scans kept: " .. ScansToKeep())
     else
-        local profs = {}
-        for name, p in pairs(Char().professions) do
-            table.insert(profs, string.format("%s %s/%s (%d recipes)", name, p.rank or "?", p.maxRank or "?", #p.recipes))
-        end
-        print("|cff33ff99CraftAdvisor|r v" .. tostring(CraftAdvisorDB.addonVersion) .. "  " .. (HasAuctionator() and "Auctionator OK" or "|cffff4444Auctionator not found|r"))
-        print("Professions: " .. (#profs > 0 and table.concat(profs, ", ") or "none scanned - open each profession window"))
-        local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
-        print("Seller tracking: " .. (TrackSellers() and "ON" or "OFF") .. " (settings.json -> addon.trackSellers)")
-        print("Own auction mails logged: " .. #(CraftAdvisorDB.mySales or {}) .. " (read when you open the mailbox); AH actions logged: " .. #(CraftAdvisorDB.ahLog or {}))
-        print("Market scan: " .. (m and string.format("%d items, %d min ago", m.itemCount or 0, math.floor((time() - m.time) / 60)) or "none yet"))
-        print("/ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  /ca top [N] - best recipes now;  /ca save - write data to disk (reload)")
+        print("|cff33ff99CraftAdvisor|r /ca - open the window;  /ca status;  /ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  " ..
+            "/ca top [N] - best recipes now;  /ca save - write data to disk (reload);  /ca minimap - hide/show the icon")
     end
 end

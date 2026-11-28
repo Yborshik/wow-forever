@@ -19,6 +19,9 @@ function Write-Log($msg) {
 
 # ---------- settings ----------
 $cfg = Get-WfSettings $Settings
+# one collector run at a time (ah-watch + "analyze -Refresh"); a waiting run then sees the fresh snapshot
+# and skips. Released when this process ends.
+$lock = Enter-WfLock
 $script:dataDir = $cfg.dataDir
 $rawDir = Join-Path $dataDir 'raw'
 $hourDir = Join-Path $dataDir 'history\hourly'

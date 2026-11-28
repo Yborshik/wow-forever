@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')
 $cfg = Get-WfSettings $Settings
+$lock = Enter-WfLock   # same lock as fetch-ah (re-entrant when fetch-ah calls this script in its process)
 $dataDir = $cfg.dataDir
 $rawDir = Join-Path $dataDir 'raw'
 $salesDir = Join-Path $dataDir 'history\sales'

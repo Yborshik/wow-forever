@@ -138,11 +138,19 @@ Write-Step 'CraftAdvisor addon'
 $addons = Join-Path $WowPath 'Interface\AddOns'
 New-Item -ItemType Directory -Force -Path $addons | Out-Null
 $firstInstall = -not (Test-Path (Join-Path $addons 'CraftAdvisor'))
-Copy-Item (Join-Path $skill 'addon\CraftAdvisor') $addons -Recurse -Force
-Write-Ok "installed to $addons\CraftAdvisor"
-$sync = & (Join-Path $here 'sync-config.ps1') -Settings $settingsPath
-Write-Ok "settings.json -> addon Config.lua: $sync"
-$summary.addon = if ($firstInstall) { 'installed-new (restart the game client)' } else { 'updated (/reload in game)' }
+$srcAddon = Join-Path $skill 'addon\CraftAdvisor'; $dstAddon = Join-Path $addons 'CraftAdvisor'
+# the game reads the .toc file list only at client start: a changed list needs a restart, not /reload
+function Get-TocFiles($dir) { $t = Join-Path $dir 'CraftAdvisor.toc'; if (Test-Path $t) { (Get-Content $t | Where-Object { $_ -and $_ -notmatch '^\s*#' }) -join '|' } }
+$tocChanged = -not $firstInstall -and (Get-TocFiles $srcAddon) -ne (Get-TocFiles $dstAddon)
+Copy-Item $srcAddon $addons -Recurse -Force
+# files the skill no longer ships (e.g. Config.lua before 1.3) would linger in the game folder: remove them
+$srcRoot = (Resolve-Path $srcAddon).Path
+$keep = @{}; Get-ChildItem $srcAddon -Recurse -File | ForEach-Object { $keep[$_.FullName.Substring($srcRoot.Length)] = $true }
+$dstRoot = (Resolve-Path $dstAddon).Path
+Get-ChildItem $dstAddon -Recurse -File | Where-Object { -not $keep[$_.FullName.Substring($dstRoot.Length)] } |
+    ForEach-Object { Remove-Item $_.FullName -Force; Write-Ok "removed old file $($_.FullName.Substring($dstRoot.Length + 1))" }
+Write-Ok "installed to $dstAddon"
+$summary.addon = if ($firstInstall) { 'installed-new (restart the game client)' } elseif ($tocChanged) { 'updated with new files (restart the game client; /reload is not enough)' } else { 'updated (/reload in game)' }
 if ($AddonOnly) { Write-Summary 0 }
 foreach ($dep in 'Auctionator', 'Mastercraft') {
     $ok = Test-Path (Join-Path $addons $dep)
@@ -181,7 +189,7 @@ $summary.craftadvisorData = if ($caData) { 'present' } else { 'none yet (in game
 
 Write-Step 'Next steps'
 $next = New-Object System.Collections.Generic.List[string]
-if ($summary.addon -like 'installed-new*') { $next.Add('restart the game client so it loads CraftAdvisor') } else { $next.Add('/reload in game') }
+if ($summary.addon -like 'installed-new*' -or $summary.addon -like '*new files*') { $next.Add('restart the game client so it loads CraftAdvisor') } else { $next.Add('/reload in game') }
 $next.Add('in game at the auction house: Scan professions (and Scan market once), then Reload')
 if ($summary.api -eq 'missing') { $next.Add('optional: human runs setup.cmd -ApiOnly to add a Battle.net API key') }
 elseif ($summary.house -eq 'unset') { $next.Add('after an in-game Scan market + Reload: scripts\setup\find-house.ps1 -Save') }
