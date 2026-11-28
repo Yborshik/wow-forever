@@ -75,6 +75,50 @@ local function ScanBank()
 end
 
 ---------------------------------------------------------------------------
+-- Location: last known position of the character (zone, subzone, map coords).
+-- Updated on zone changes and before every save; reaches disk on /reload or logout,
+-- so it is "where the character was at the last save", not live.
+---------------------------------------------------------------------------
+local function ScanLocation()
+    local loc = {
+        zone = GetRealZoneText and GetRealZoneText() or nil,
+        subZone = GetSubZoneText and GetSubZoneText() or nil,
+        t = time(),
+    }
+    if loc.subZone == "" then loc.subZone = nil end
+    if IsInInstance then
+        local inInst, kind = IsInInstance()
+        if inInst then loc.instance = kind end   -- "party" | "raid" | "pvp" | "arena" | "scenario"
+    end
+    if C_Map and C_Map.GetBestMapForUnit then
+        local mapID = C_Map.GetBestMapForUnit("player")
+        if mapID then
+            loc.mapID = mapID
+            local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
+            if info and info.name then loc.map = info.name end
+            -- nil inside instances: the game hides coordinates there
+            local pos = C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+            if pos then
+                local x, y = pos:GetXY()
+                if x and y and (x > 0 or y > 0) then
+                    loc.x = math.floor(x * 1000 + 0.5) / 10   -- percent, 1 decimal, like /way
+                    loc.y = math.floor(y * 1000 + 0.5) / 10
+                end
+            end
+        end
+    end
+    Char().location = loc
+end
+
+local function LocationText(loc)
+    if not loc then return "unknown" end
+    local s = loc.zone or loc.map or "?"
+    if loc.subZone then s = s .. " - " .. loc.subZone end
+    if loc.x then s = s .. string.format(" (%.1f, %.1f)", loc.x, loc.y) end
+    return s
+end
+
+---------------------------------------------------------------------------
 -- Professions (classic trade skill + craft windows)
 ---------------------------------------------------------------------------
 -- Modern profession window (WoW Forever uses this, like Mastercraft's ScanModern)
@@ -633,6 +677,7 @@ local PROF_TIP = "Opens each profession window for a moment, reads recipes and b
 
 local function SaveAndReload()
     pcall(ScanInventory)
+    pcall(ScanLocation)
     pcall(RefreshPrices)
     ReloadUI()
 end
@@ -898,7 +943,8 @@ local function ScanMail()
     end
 end
 
-local function SafeScanMail() pcall(ScanMail) end   -- one function value, so Soon() can coalesce events
+local function SafeScanMail() pcall(ScanMail) end
+local function SafeScanLocation() pcall(ScanLocation) end   -- one function value, so Soon() can coalesce events
 
 ---------------------------------------------------------------------------
 -- Own AH actions, logged live. Passive post-hooks (hooksecurefunc) on calls the USER makes:
@@ -1053,6 +1099,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
         Char().class = select(2, UnitClass("player"))
         Char().level = UnitLevel("player")
         ScanInventory()
+        pcall(ScanLocation)
     elseif not charKey then
         return
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
@@ -1087,8 +1134,12 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
         -- our scan or Auctionator's full scan; read once, shortly after the first event (see ReadReplicate)
         if replicatePending and not marketBusy then C_Timer.After(0.5, ReadReplicate) end
+    elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS"
+        or event == "PLAYER_ENTERING_WORLD" then
+        Soon(SafeScanLocation)
     elseif event == "PLAYER_LOGOUT" then
         pcall(ScanInventory)
+        pcall(ScanLocation)
         pcall(RefreshPrices)
     end
 end)
@@ -1100,6 +1151,7 @@ for _, e in ipairs({
     "CRAFT_SHOW", "CRAFT_UPDATE",
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_LIST_UPDATE",
     "MAIL_SHOW", "MAIL_INBOX_UPDATE",
+    "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_ENTERING_WORLD",
     "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED",
     "COMMODITY_PRICE_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
 }) do
@@ -1128,6 +1180,8 @@ SlashCmdList.CRAFTADVISOR = function(msg)
     elseif msg == "status" then
         print("|cff33ff99CraftAdvisor|r")
         for line in StatusLines():gmatch("[^\n]+") do print(line) end
+        pcall(ScanLocation)
+        print("Location: " .. LocationText(Char().location))
         print("Seller names: " .. (TrackSellers() and "saved" or "not saved") .. ";  market scans kept: " .. ScansToKeep())
     else
         print("|cff33ff99CraftAdvisor|r /ca - open the window;  /ca status;  /ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  " ..

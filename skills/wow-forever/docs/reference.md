@@ -20,6 +20,8 @@ CraftAdvisorDB = {
   chars = {
     ["Name"] = {          -- name only (the realm is empty in Forever); old data may use "Name-"
       class, level, money (copper), bagsScanned, bankScanned,
+      location = { zone, subZone?, map?, mapID?, x?, y? (percent, like /way; nil in instances),
+                   instance? ("party"|"raid"|"pvp"|"arena"|"scenario"), t },  -- last known, as of the last save
       bags = { [itemID] = count }, bank = { [itemID] = count },
       professions = {
         ["Tailoring"] = { rank, maxRank, scanned, isCraft?,   -- isCraft = Enchanting craft window
