@@ -56,7 +56,7 @@ function Age($unix) { if (-not $unix) { return '' }
 $tz = [TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now); $tzTxt = "local time, UTC{0}{1:hh\:mm}" -f $(if ($tz -lt 0) { '-' } else { '+' }), $tz
 $mSrc = if ($mk) { 'game' } else { $null }   # where $mItems came from: game | API
 # Battle.net API snapshot (fetch-ah.ps1): used instead of the in-game scan when newer
-$ahData = $null; $scanDir = $null
+$ahData = $null; $scanDir = $null; $histT = 0
 if (Test-Path $AhSettings) {
     $wfCfg = Get-WfSettings $AhSettings
     $ahData = $wfCfg.dataDir; $scanDir = Get-GameScanDir $ahData
@@ -66,6 +66,7 @@ if (Test-Path $AhSettings) {
     if (Test-Path $lp) {
         $al = Get-Content $lp -Raw | ConvertFrom-Json
         $gameT = if ($mk) { [long]$mk['time'] } else { 0 }
+        $histT = [long]$al.snapshotUnix   # API history (trend, sales) is used whichever source gives the prices
         if ([long]$al.snapshotUnix -gt $gameT) {
             $mItems = @{}
             foreach ($pr in $al.items.PSObject.Properties) { $v = $pr.Value
@@ -245,12 +246,12 @@ function VendSell($id) { $it = $items[[string]$id]; if ($it -and $it['vendorSell
 
 # 3-hour trend of every recipe output and reagent (API hourly history): id -> { time -> [min, qty] }
 $series = @{}; $snapTs = @{}; $sAt = @{}
-if ($mSrc -eq 'API' -and $ahData) {
+if ($histT) {
     $want = @{}
     foreach ($c in $db['chars'].Values) { foreach ($p in $c['professions'].Values) { foreach ($r in $p['recipes'].Values) {
         if ($r['output']) { $want[[string][int]$r['output']] = $true }
         foreach ($rg in $r['reagents'].Values) { $want[[string][int]$rg['id']] = $true } } } }
-    $from = [long]$apiT - 4 * 3600; $upTo = [long]$apiT - 600
+    $from = $histT - 4 * 3600; $upTo = $histT - 600
     $files = Get-ChildItem (Join-Path $ahData 'history\hourly') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 2
     foreach ($f in $files) { $prevTs = ''; $inWin = $false
         foreach ($line in [IO.File]::ReadLines($f.FullName)) {
@@ -262,7 +263,7 @@ if ($mSrc -eq 'API' -and $ahData) {
             if (-not $want.ContainsKey($id)) { continue }
             $v = $line.Split(','); if (-not $series[$id]) { $series[$id] = @{} }
             $series[$id][$curT] = [double[]]@([double]$v[2], [double]$v[5]) } }
-    foreach ($h in 3, 2, 1) { $target = [long]$apiT - 3600 * $h; $best = $null; $bd = 1500
+    foreach ($h in 3, 2, 1) { $target = $histT - 3600 * $h; $best = $null; $bd = 1500
         foreach ($t in $snapTs.Keys) { $d = [Math]::Abs($t - $target); if ($d -le $bd) { $bd = $d; $best = $t } }
         if ($best) { $sAt[$h] = $best } }
 }
@@ -282,27 +283,42 @@ function Trend($id) {   # listed qty ~3h,2h,1h ago and now; FLOOD; drop from the
                   drop = $(if ($hi -gt 0) { ($hi - $qNow) / $hi } else { 0.0 }); q = $qNow }
     }
     $script:trendCache[$id] = $res; $res }
-# estimated sales over the last 24 h (collector\diff-ah.ps1): id -> [units sold, copper paid]
-$sales24 = @{}; $salesHours = 0
-if ($mSrc -eq 'API' -and $ahData) {
-    $from24 = [long]$apiT - 24 * 3600 + 600; $hrs = @{}
-    foreach ($f in (Get-ChildItem (Join-Path $ahData 'history\sales') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 2)) {
+# estimated sales (collector\diff-ah.ps1) per window: 2sc = the last 2 API snapshots, then 7 h, 24 h, 7 days
+# $salesBy[window][id] = [units sold, copper paid]; $salesCov[window] = snapshots (2sc) or hours of data the window really has
+$salesWins = [ordered]@{ '2sc' = 0; '7h' = 7; '24h' = 24; '7d' = 168 }
+$salesBy = @{}; $salesCov = @{}; foreach ($w in $salesWins.Keys) { $salesBy[$w] = @{}; $salesCov[$w] = 0 }
+if ($histT) {
+    $from7d = $histT - 168 * 3600 + 600; $salesTo = $histT + 600; $recs = New-Object System.Collections.Generic.List[object]; $snapT = @{}
+    foreach ($f in (Get-ChildItem (Join-Path $ahData 'history\sales') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 9)) {
         foreach ($line in [IO.File]::ReadLines($f.FullName)) {
             $c1 = $line.IndexOf(','); if ($c1 -lt 1 -or $line[0] -eq 't') { continue }
-            $t = [long]$line.Substring(0, $c1); if ($t -lt $from24 -or $t -gt [long]$apiT + 600) { continue }
-            $hrs[[math]::Floor($t / 3600)] = 1
+            $t = [long]$line.Substring(0, $c1); if ($t -lt $from7d -or $t -gt $salesTo) { continue }
+            $snapT[$t] = 1
             $c2 = $line.IndexOf(',', $c1 + 1); $id = $line.Substring($c1 + 1, $c2 - $c1 - 1)
             if (-not $want.ContainsKey($id)) { continue }
-            $v = $line.Split(','); $a = $sales24[$id]; if (-not $a) { $a = New-Object double[] 2; $sales24[$id] = $a }
-            $a[0] += [double]$v[3]; $a[1] += [double]$v[4] } }
-    $salesHours = $hrs.Count
+            $v = $line.Split(','); $recs.Add(@($t, $id, [double]$v[3], [double]$v[4])) } }
+    $times = @($snapT.Keys | Sort-Object -Descending)
+    if ($times.Count) {
+        $cut = @{}; foreach ($w in $salesWins.Keys) {
+            $cut[$w] = if ($salesWins[$w]) { $histT - $salesWins[$w] * 3600 + 600 } else { $times[[Math]::Min(1, $times.Count - 1)] }
+            $in = @($times | Where-Object { $_ -ge $cut[$w] })
+            $salesCov[$w] = if ($salesWins[$w]) { @($in | ForEach-Object { [math]::Floor($_ / 3600) } | Select-Object -Unique).Count } else { $in.Count } }
+        foreach ($x in $recs) { foreach ($w in $salesWins.Keys) { if ($x[0] -lt $cut[$w]) { continue }
+            $a = $salesBy[$w][$x[1]]; if (-not $a) { $a = New-Object double[] 2; $salesBy[$w][$x[1]] = $a }
+            $a[0] += $x[2]; $a[1] += $x[3] } }
+    }
 }
-function SoldTxt($id) {   # "units@avg price" over the hours covered, '' without sales data
-    if (-not $salesHours) { return '' }; $a = $sales24[[string]$id]
-    if (-not $a -or $a[0] -le 0) { return "0/$($salesHours)h" }
-    "{0}@{1}/{2}h" -f $a[0], (Fmt ($a[1] / $a[0])), $salesHours }
+$sales24 = $salesBy['24h']; $salesHours = $salesCov['24h']   # used by the flags
+function SoldTxt($id, $w) {   # estimated units sold in window $w ('' without sales data)
+    if (-not $id -or -not $salesCov[$w]) { return '' }; $a =$salesBy[$w][[string]$id]
+    if (-not $a -or $a[0] -le 0) { return '0' }; [string][int]$a[0] }
+function SoldAvg($id) {   # avg price that really sold: 24 h, else 7 d
+    foreach ($w in '24h', '7d') { $a = $salesBy[$w][[string]$id]; if ($a -and $a[0] -gt 0) { return Fmt ($a[1] / $a[0]) } }; '' }
+function SalesCovTxt {   # how much data each window really has
+    if (-not $salesCov['2sc']) { return 'no sales data yet' }
+    "s2h=last $($salesCov['2sc']) hourly snapshots, s7h=$($salesCov['7h'])h, s24h=$($salesCov['24h'])h, s7d=$($salesCov['7d'])h of data" }
 function SalesFlags($id, $si) {   # NO-SALES: listed but nothing sold for 6+ h; ASK>SOLD: AH min 25%+ above what really sold
-    if (-not $salesHours -or -not $si -or $si.src -ne 'API') { return @() }
+    if (-not $salesHours -or -not $si -or $si.src -eq 'Auct') { return @() }
     $a = $sales24[[string]$id]; $f = @()
     if ((-not $a -or $a[0] -le 0) -and $salesHours -ge 6 -and $si.n -ge 3) { $f += 'NO-SALES' }
     if ($a -and $a[0] -ge 2 -and $si.price -gt 1.25 * ($a[1] / $a[0])) { $f += "ASK>SOLD($(Fmt ($a[1] / $a[0])))" }
@@ -397,7 +413,8 @@ if ($Plan) {
             BE = $(if ($null -ne $per) { Fmt ($per / ($made * $AhKeep)) } else { '-' }); vend = Fmt (VendSell $oid)
             'profit/craft' = Fmt $pc; total = $(if ($null -ne $pc) { Fmt ($pc * $n) } else { '-' })
             depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); '3h qty' = $(if ($tr) { $tr.txt } else { '' })
-            sold24h = $(if ($oid) { SoldTxt $oid } else { '' }); N10 = $n10; flag = ($fl -join ' ') } }
+            s2h = SoldTxt $oid '2sc'; s7h = SoldTxt $oid '7h'; s24h = SoldTxt $oid '24h'; s7d = SoldTxt $oid '7d'; 'sold@' = SoldAvg $oid
+            N10 = $n10; flag = ($fl -join ' ') } }
 
     "== PLAN"
     $recRows | Out-Rows
@@ -415,6 +432,7 @@ if ($Plan) {
     "  Profit in cash:           $(Fmt ($rev - $cash))"
     "  Profit if own mats count: $(Fmt ($rev - $cash - $ownVal))"
     "  (BE = break-even AH price per unit; vend = vendor sell price; N10 = crafts until reagent cost per craft is +10%;"
+    "   s2h/s7h/s24h/s7d = estimated units sold, sold@ = their avg price ($(SalesCovTxt));"
     "   'up to' = most expensive AH lot you will need; ? = estimate beyond the known price tiers; AH deposit not included)"
     return
 }
@@ -459,7 +477,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
         profit = $profit; margin = if ($null -ne $profit -and $cost -gt 0) { [Math]::Round(100 * $profit / $cost) } else { $null }
         be = if ($made -gt 0 -and -not $miss) { $cost / ($made * $AhKeep) } else { $null }; vend = if ($oid) { VendSell $oid } else { $null }
         depth = if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" + $(if ($si.s) { "/$($si.s)S" } else { '' }) } else { '' }
-        trend = if ($tr) { $tr.txt } else { '' }; sold = if ($oid) { SoldTxt $oid } else { '' }; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
+        trend = if ($tr) { $tr.txt } else { '' }; oid = $oid; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
         make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r } } } }
 
 "Columns: cost = reagents for 1 craft, each bought up the AH ladder for $Batch craft(s) (-Batch), or crafted when cheaper (see 'make'); sell = AH min per unit;"
@@ -468,7 +486,8 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
 "N10 = crafts until one more craft costs >10% more than the first (reagent price tiers), '?' = known price tiers ran out first, 40+ = no rise within 40; (v) in toBuy = sold by a vendor."
 "Flags: FLOOD = listed qty more than doubled vs the 3h low (dumping); LOW-reagent = AH reagent: < 10x the need listed, or < 100x and qty -40% from 3h max;"
 "thin-reagent = cheapest 8 price tiers don't hold enough, the rest priced at >= p25. Losing recipes are collapsed (-All lists them); plan several crafts with -Plan."
-"sold24h = estimated units sold @ avg price / hours of sales data (diff of API snapshots; ah.ps1 sales <item> for detail);"
+"s2h/s7h/s24h/s7d = estimated units sold in the last 2 h / 7 h / 24 h / 7 days, sold@ = avg price they sold at (24 h, else 7 d); diff of API snapshots, ah.ps1 sales <item> for detail;"
+"  sales data really covers: $(SalesCovTxt);"
 "NO-SALES = listed but nothing sold in 6+ h of data; ASK>SOLD(x) = AH min is 25%+ above the avg price that really sold (x): expect to sell nearer x."
 "profit = sell x made - cost, after the 5% AH cut; make = reagents cheaper to craft than to buy (make-cost<buy-cost, other char in brackets); toBuy = shortfall for 1 craft after bags+bank."
 "Other flags: min<<median = one cheap lot; 1-listing; not-listed-now / stale-reagent / src=Auct = an Auctionator fallback price (may be stale); noPrice:<reagents> = no price anywhere."
@@ -480,7 +499,8 @@ foreach ($g in ($rows | Group-Object char, prof)) {
     $show | Sort-Object $sortKey | ForEach-Object { [pscustomobject][ordered]@{
         recipe = $_.recipe; diff = $_.diff; cost = Fmt $_.cost; sell = Fmt $_.sell
         med = if ($_.med -and $_.sell -and $_.med -gt 1.1 * $_.sell) { Fmt $_.med } else { '' }
-        profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend; sold24h = $_.sold
+        profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend
+        s2h = SoldTxt $_.oid '2sc'; s7h = SoldTxt $_.oid '7h'; s24h = SoldTxt $_.oid '24h'; s7d = SoldTxt $_.oid '7d'; 'sold@' = SoldAvg $_.oid
         now = $_.now; N10 = $(if ($null -ne $_.profit -and $_.profit -gt 0) { CraftsUntil $_.rec } else { '' }); flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } | Out-Rows
     if (-not $All) {
         $lose = @($g.Group | Where-Object { $null -ne $_.profit -and $_.profit -le 0 } | Sort-Object profit -Descending)

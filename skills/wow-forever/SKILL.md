@@ -27,7 +27,8 @@ Addon version: `analyze.ps1` checks it by itself and prints an `ADDON ACTION:` l
 ## Folder layout (docs mention scripts by bare name; they live here)
 
 ```
-setup.cmd, ah-watch.cmd       launchers for humans (double-click)
+setup.cmd, ah-watch.cmd,      launchers for humans (double-click). craft.cmd opens Claude Code (Sonnet) with "what to craft now?".
+craft.cmd                     Setup puts craft.cmd and an ah-watch.cmd stub into %USERPROFILE%\wow-forever-ah\ (stable paths).
 addon\CraftAdvisor\           in-game addon source (deploy: setup.ps1 -AddonOnly)
 scripts\setup\                setup.ps1, find-house.ps1, check-addon.ps1, settings.template.json
 scripts\collector\            fetch-ah.ps1 (one AH download), diff-ah.ps1 (sales estimate), ah-watch.ps1 (hourly loop),

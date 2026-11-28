@@ -59,6 +59,9 @@ $launcherLines = @(
 )
 [IO.File]::WriteAllLines($launcher, [string[]]$launcherLines, [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage))
 $summary.watchLauncher = $launcher
+# craft.cmd ("what to craft now" in Claude Code / Sonnet) doesn't depend on the skill path: copy it as is (UTF-8, no BOM)
+$craftSrc = Join-Path $skill 'craft.cmd'
+if (Test-Path $craftSrc) { Copy-Item $craftSrc (Join-Path $home2 'craft.cmd') -Force; $summary.craftLauncher = (Join-Path $home2 'craft.cmd') }
 
 # ---------- API key step (human only) ----------
 function Invoke-ApiStep {
