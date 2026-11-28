@@ -41,4 +41,5 @@ Cross-script calls use paths relative to `$PSScriptRoot` (e.g. `..\query\ah.ps1`
 - Read settings with `Get-WfSettings` (default `%USERPROFILE%\wow-forever-ah\settings.json`); never hard-code user paths, because the skill is shared. A new setting goes into `settings.template.json` with its default, and existing users get it automatically.
 - Don't copy helpers between scripts: put them in `scripts\lib\common.ps1`. Use `$AhKeep` instead of a literal `0.95`.
 - Use the `Out-Rows` helper instead of `Format-Table`, which silently drops columns in narrow hosts.
+- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 15 s; temp fixtures only, no network, no real data). They cover the sales classification in `diff-ah.ps1` (incl. `-Rebuild`), the craft pricing and `-Plan` in `analyze.ps1`, and `common.ps1`. Add a case when you change those rules.
 - Scripts that agents run must never prompt (see `setup.ps1` for the `-NonInteractive` pattern).
