@@ -53,7 +53,7 @@ This is normally enough. Use `ah.ps1` only for follow-ups.
 | `deals` | units below vendor sell price, and items whose min is < 60% of p25 |
 | `top [-By value/qty/listings] [-Class text]` | biggest markets, e.g. `-Class Leather`, `-Class Herb` |
 
-Other `analyze.ps1` modes: `-Market <ids>` (ladder, in-game sellers, API history), `-Sellers`, `-Seller <Name>`, **`-MySales [-Days 30]`** (the user's own sold/expired/cancelled/bought auctions, logged by CraftAdvisor when they open a mailbox: real sale prices and how often their lots expire).
+Other `analyze.ps1` modes: `-Market <ids>` (ladder, in-game sellers, API history), `-Sellers`, `-Seller <Name>`, **`-MySales [-Days 30]`** (the user's own AH activity per item: posted, sold with avg price, net, expired, cancelled, bought, spent, deposits: real sale prices and how often their lots expire), **`-Journal`** (the same events one by one, plus gold/items taken from mail). Sold/expired come from auction mails (seen when the user opens a mailbox); posted/cancelled/bought are logged live.
 Errors print one `ERROR:` line. An unresolved name is listed under "not resolved" with candidates; retry with the id. Write an ad-hoc script only when these can't answer, and consider adding a command instead.
 
 ## Never

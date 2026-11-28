@@ -725,6 +725,125 @@ end
 local function SafeScanMail() pcall(ScanMail) end   -- one function value, so Soon() can coalesce events
 
 ---------------------------------------------------------------------------
+-- Own AH actions, logged live. Passive post-hooks (hooksecurefunc) on calls the USER makes:
+-- nothing here calls the AH or the mailbox by itself.
+-- CraftAdvisorDB.ahLog = { { t, char, kind, id?, item?, qty?, unit?, price? (total copper),
+--   bid?, deposit?, duration?, auction?, ok? (server confirmed), from?, subject? } }
+-- kind: posted | cancelled | bought (commodity, exact) | buyout (gear buyout/bid) | mailMoney | mailItem
+---------------------------------------------------------------------------
+local function AhLog(e)
+    CraftAdvisorDB.ahLog = CraftAdvisorDB.ahLog or {}
+    local log = CraftAdvisorDB.ahLog
+    e.t = e.t or time(); e.char = charKey
+    table.insert(log, e)
+    while #log > 5000 do table.remove(log, 1) end
+    return e
+end
+
+local function NameFromLink(link) return type(link) == "string" and link:match("%[(.-)%]") or nil end
+
+local function LocInfo(loc)   -- ItemLocation -> itemID, name
+    if not (C_Item and loc) then return nil, nil end
+    local okI, id = pcall(C_Item.GetItemID, loc)
+    local okL, link = pcall(C_Item.GetItemLink, loc)
+    return okI and id or nil, okL and NameFromLink(link) or nil
+end
+
+local owned = {}   -- auctionID -> what we know about our own auction (from the Auctions tab)
+local lastPosts = {}   -- recent "posted" entries still waiting for their auctionID
+local function ReadOwned()
+    if not (C_AuctionHouse and C_AuctionHouse.GetNumOwnedAuctions) then return end
+    for i = 1, (C_AuctionHouse.GetNumOwnedAuctions() or 0) do
+        local a = C_AuctionHouse.GetOwnedAuctionInfo(i)
+        if a and a.auctionID then
+            local o = { id = a.itemKey and a.itemKey.itemID, item = NameFromLink(a.itemLink), qty = a.quantity, buyout = a.buyoutAmount, bid = a.bidAmount }
+            owned[a.auctionID] = o
+            for _, p in ipairs(lastPosts) do   -- fill a post whose item we couldn't read at post time
+                if p.auction == a.auctionID then p.id = p.id or o.id; p.item = p.item or o.item end
+            end
+        end
+    end
+end
+
+local pendingCancel, pendingBuy, quote = {}, nil, nil
+local hooked = false
+-- post-hook that can never raise a Lua error at the user (the original call has already run)
+local function HookSafe(a, b, c)
+    if c then hooksecurefunc(a, b, function(...) pcall(c, ...) end)
+    else hooksecurefunc(a, function(...) pcall(b, ...) end) end
+end
+local function HookActions()
+    if hooked then return end
+    hooked = true
+    if C_AuctionHouse then
+        if C_AuctionHouse.PostItem then
+            HookSafe(C_AuctionHouse, "PostItem", function(loc, duration, qty, bid, buyout)
+                local id, name = LocInfo(loc)
+                local okD, dep = pcall(C_AuctionHouse.CalculateItemDeposit, loc, duration, qty)
+                local e = AhLog({ kind = "posted", id = id, item = name, qty = qty, unit = buyout, price = buyout and qty and buyout * qty,
+                    bid = bid, duration = duration, deposit = okD and dep or nil })
+                table.insert(lastPosts, e); if #lastPosts > 20 then table.remove(lastPosts, 1) end
+            end)
+        end
+        if C_AuctionHouse.PostCommodity then
+            HookSafe(C_AuctionHouse, "PostCommodity", function(loc, duration, qty, unitPrice)
+                local id, name = LocInfo(loc)
+                local okD, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, id, duration, qty)
+                local e = AhLog({ kind = "posted", id = id, item = name, qty = qty, unit = unitPrice, price = unitPrice and qty and unitPrice * qty,
+                    duration = duration, deposit = okD and dep or nil })
+                table.insert(lastPosts, e); if #lastPosts > 20 then table.remove(lastPosts, 1) end
+            end)
+        end
+        if C_AuctionHouse.CancelAuction then
+            HookSafe(C_AuctionHouse, "CancelAuction", function(auctionID)
+                local o = owned[auctionID] or {}
+                pendingCancel[auctionID] = AhLog({ kind = "cancelled", auction = auctionID, id = o.id, item = o.item, qty = o.qty,
+                    unit = o.buyout, price = o.buyout and o.qty and o.buyout * o.qty })
+            end)
+        end
+        if C_AuctionHouse.ConfirmCommoditiesPurchase then
+            HookSafe(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, qty)
+                pendingBuy = { kind = "bought", id = itemID, qty = qty, unit = quote and quote.unit, price = quote and quote.total }
+            end)
+        end
+        if C_AuctionHouse.PlaceBid then
+            HookSafe(C_AuctionHouse, "PlaceBid", function(auctionID, amount)
+                local e = { kind = "buyout", auction = auctionID, price = amount }
+                if C_AuctionHouse.GetAuctionInfoByID then
+                    local ok, info = pcall(C_AuctionHouse.GetAuctionInfoByID, auctionID)
+                    if ok and type(info) == "table" then
+                        e.id = info.itemKey and info.itemKey.itemID; e.item = NameFromLink(info.itemLink); e.qty = info.quantity
+                        e.bidOnly = info.buyoutAmount and amount < info.buyoutAmount or nil
+                    end
+                end
+                AhLog(e)
+            end)
+        end
+    end
+    -- taking gold / items out of the mailbox (any mail: AH, players, COD)
+    local function MailFrom(i) local _, _, sender, subject = GetInboxHeaderInfo(i); return sender, subject end
+    local function LogMoney(i)
+        local _, _, sender, subject, money = GetInboxHeaderInfo(i)
+        if money and money > 0 then AhLog({ kind = "mailMoney", price = money, from = sender, subject = subject }) end
+    end
+    local function LogItem(i, a)
+        local link = GetInboxItemLink and GetInboxItemLink(i, a)
+        if not link then return end
+        local r = { GetInboxItem(i, a) }
+        local sender, subject = MailFrom(i)
+        AhLog({ kind = "mailItem", id = ItemIDFromLink(link), item = NameFromLink(link), qty = (#r >= 6 and r[4]) or r[3], from = sender, subject = subject })
+    end
+    if TakeInboxMoney then HookSafe("TakeInboxMoney", function(i) pcall(LogMoney, i) end) end
+    if TakeInboxItem then HookSafe("TakeInboxItem", function(i, a) pcall(LogItem, i, a) end) end
+    if AutoLootMailItem then
+        HookSafe("AutoLootMailItem", function(i)
+            pcall(LogMoney, i)
+            for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do pcall(LogItem, i, a) end
+        end)
+    end
+end
+
+---------------------------------------------------------------------------
 local pending = {}
 local function Soon(fn)
     if pending[fn] then return end
@@ -732,7 +851,7 @@ local function Soon(fn)
     C_Timer.After(0.5, function() pending[fn] = nil; fn() end)
 end
 
-f:SetScript("OnEvent", function(_, event, arg1)
+f:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" and arg1 == ADDON then
         CraftAdvisorDB = CraftAdvisorDB or {}
         CraftAdvisorDB.version = 1
@@ -749,6 +868,7 @@ f:SetScript("OnEvent", function(_, event, arg1)
             CraftAdvisorDB.chars[charKey] = old
             CraftAdvisorDB.chars[UnitName("player") .. "-"] = nil
         end
+        pcall(HookActions)
         Char().class = select(2, UnitClass("player"))
         Char().level = UnitLevel("player")
         ScanInventory()
@@ -768,6 +888,20 @@ f:SetScript("OnEvent", function(_, event, arg1)
         C_Timer.After(0, function() pcall(CreateAHButtons) end) -- AuctionHouseFrame is load-on-demand
     elseif event == "AUCTION_HOUSE_CLOSED" then
         ahOpen = false
+    elseif event == "OWNED_AUCTIONS_UPDATED" then
+        pcall(ReadOwned)
+    elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        -- arg1 = auctionID of our newest post: attach it to the oldest post still waiting for one
+        for _, p in ipairs(lastPosts) do if not p.auction then p.auction = arg1; p.ok = true; break end end
+    elseif event == "AUCTION_CANCELED" then
+        local e = arg1 and pendingCancel[arg1]
+        if e then e.ok = true; pendingCancel[arg1] = nil end
+    elseif event == "COMMODITY_PRICE_UPDATED" then
+        quote = { unit = arg1, total = arg2 }
+    elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
+        if pendingBuy then pendingBuy.ok = true; AhLog(pendingBuy); pendingBuy = nil end
+    elseif event == "COMMODITY_PURCHASE_FAILED" then
+        pendingBuy = nil
     elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
         Soon(SafeScanMail)
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
@@ -786,6 +920,8 @@ for _, e in ipairs({
     "CRAFT_SHOW", "CRAFT_UPDATE",
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_LIST_UPDATE",
     "MAIL_SHOW", "MAIL_INBOX_UPDATE",
+    "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED",
+    "COMMODITY_PRICE_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
 }) do
     pcall(f.RegisterEvent, f, e) -- some events may not exist on this client
 end
@@ -813,7 +949,7 @@ SlashCmdList.CRAFTADVISOR = function(msg)
         print("Professions: " .. (#profs > 0 and table.concat(profs, ", ") or "none scanned - open each profession window"))
         local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
         print("Seller tracking: " .. (TrackSellers() and "ON" or "OFF") .. " (settings.json -> addon.trackSellers)")
-        print("Own auction mails logged: " .. #(CraftAdvisorDB.mySales or {}) .. " (read when you open the mailbox)")
+        print("Own auction mails logged: " .. #(CraftAdvisorDB.mySales or {}) .. " (read when you open the mailbox); AH actions logged: " .. #(CraftAdvisorDB.ahLog or {}))
         print("Market scan: " .. (m and string.format("%d items, %d min ago", m.itemCount or 0, math.floor((time() - m.time) / 60)) or "none yet"))
         print("/ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  /ca top [N] - best recipes now;  /ca save - write data to disk (reload)")
     end
