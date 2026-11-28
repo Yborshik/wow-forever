@@ -35,7 +35,7 @@ This is normally enough. Use `ah.ps1` only for follow-ups.
 4. Skill-ups: use the SKILL-UP block (cheapest per point first; skip `FLOOD` / thin markets). Flag when selling raw mats beats crafting, and recipes on cooldown.
 5. **Size by depth:** don't suggest crafting more than roughly the listed qty. Avoid `FLOOD` markets or advise 1–2 units. Many lots and a thin ladder = crowded market.
 6. **Listed price ≠ selling price.** `sell`/`profit` use the AH min, i.e. what sellers *ask*. Check `s2h`..`s7d`, `sold@` and the flags: with `ASK>SOLD` or `NO-SALES`, or a price that jumped in `3h`, quote the profit at the avg sold price instead, and say so. Sales are an **estimate** from snapshot diffs (cancels of the cheapest lot look like sales; see reference.md), so say "≈" and how many hours of data there are; with < ~6 h say the data is still thin. The user's own results (`-MySales`) beat the estimate when they exist. Recommend moderate quantities for illiquid items.
-7. Output a short table (name, profit/craft, margin, depth/trend, verdict) in g/s/c, then 2–4 concrete recommendations. Reply in the user's language.
+7. Output a short table in g/s/c with these columns: name, profit/craft, margin, **sold ≈2h / 7h / 24h / 7d as four separate columns** (copy `s2h`, `s7h`, `s24h`, `s7d` from the report, never only one of them; write "-" where a window has no data yet), sold@, depth/trend, verdict. Say how many hours of sales data there are (the "sales data really covers" line). Point out when `s2h` is far below its share of `s7h` (demand is fading) or above it (demand is growing). Then give 2–4 concrete recommendations. Reply in the user's language.
 
 ## Follow-up queries: `ah.ps1`
 
