@@ -10,8 +10,10 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 | `setup.cmd` → `scripts\setup\setup.ps1` | setup and updates (see `docs\setup.md`) |
 | `scripts\setup\settings.template.json` | defaults for `%USERPROFILE%\wow-forever-ah\settings.json` |
 | `scripts\setup\sync-config.ps1` | writes the `addon` section of settings.json into the installed addon as `Config.lua` (the addon can't read files). Runs from setup and every ah-watch cycle |
+| `scripts\setup\check-addon.ps1` | addon version check: skill vs installed vs loaded in game; one `ADDON OK` / `ADDON ACTION:` line |
 | `scripts\setup\find-house.ps1` | finds the user's Battle.net auction house by comparing in-game prices (`-Save`) |
 | `scripts\collector\fetch-ah.ps1` | one download of the Battle.net AH snapshot, plus summary, history and the item index (calls `scripts\query\ah.ps1 index`) |
+| `scripts\collector\diff-ah.ps1` | sales estimate: diffs consecutive raw snapshots by auction id into `history\sales\` (called by fetch-ah; catches up by itself; `-Rebuild`) |
 | `ah-watch.cmd` → `scripts\collector\ah-watch.ps1` | console app that runs `fetch-ah` every hour (and `sync-config`) |
 | `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`) |
 | `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`) |
@@ -22,6 +24,7 @@ Cross-script calls use paths relative to `$PSScriptRoot` (e.g. `..\query\ah.ps1`
 ## Editing the addon
 
 - Edit `addon\CraftAdvisor\` in this skill, then run `powershell -ExecutionPolicy Bypass -File "<skill>\scripts\setup\setup.ps1" -AddonOnly -NonInteractive` to copy it into the game. The user then does `/reload`. A new file in the `.toc` or a brand-new addon needs a client restart. **Never edit only the copy in the game folder.**
+- **Bump `## Version` in `CraftAdvisor.toc` on every addon change** (and the plugin `version` in `.claude-plugin/plugin.json` on release). `check-addon.ps1` compares the skill's version, the installed copy (version + file hashes, except the generated `Config.lua`) and `CraftAdvisorDB.addonVersion`, which the addon writes on `ADDON_LOADED`. Note: that value reaches disk only at the *next* save, so straight after a `/reload` it still shows the old build until another `/reload` or logout.
 - `.toc` needs `## Interface: 16001`. If that changes after a patch, copy the number from a working addon.
 - Use API fallbacks (`C_Container.*` or `GetContainer*`) and register events with `pcall`, because some events don't exist on this client.
 - A reference for API usage on this exact client is the source of Mastercraft (`AddOns\Mastercraft\Recipes.lua`) and Auctionator (`Source_ModernAH\`).

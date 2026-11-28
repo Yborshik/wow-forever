@@ -1,6 +1,7 @@
 # WoW Forever auction house collector (Battle.net Game Data API).
 # Downloads the hourly AH snapshot, keeps raw files for N days, writes a per-item
-# summary (latest.json) and an hourly -> daily price history. Settings: settings.json.
+# summary (latest.json), an hourly -> daily price history and a sales estimate (diff-ah.ps1).
+# Settings: settings.json.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File fetch-ah.ps1 [-Settings path] [-Force]
 param(
     [string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'),
@@ -198,6 +199,11 @@ Get-ChildItem $dayDir -Filter '*.csv' | Where-Object { [datetime]::ParseExact($_
     ForEach-Object { Remove-Item $_.FullName -Force; Write-Log "daily history pruned: $($_.Name)" }
 
 $state | ConvertTo-Json | Set-Content $statePath -Encoding UTF8
+
+# ---------- sales estimate: diff this snapshot against the previous one, auction by auction ----------
+try {
+    & (Join-Path $PSScriptRoot 'diff-ah.ps1') -Settings $Settings | ForEach-Object { Write-Log $_ }
+} catch { Write-Log "sales diff failed: $_" }
 
 # ---------- item name index: name items that appeared for the first time ----------
 # (first run builds the whole index, ~1 min; afterwards usually a no-op)

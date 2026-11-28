@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: CraftAdvisor
 ## Notes: Exports inventory, recipes and Auctionator prices to SavedVariables for offline craft-profit analysis. /ca
-## Version: 1.0.0
+## Version: 1.1.0
 ## SavedVariables: CraftAdvisorDB
 ## OptionalDeps: Auctionator
 

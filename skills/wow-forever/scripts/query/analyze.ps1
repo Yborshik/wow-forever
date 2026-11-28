@@ -8,8 +8,9 @@
 #      Names: exact or a unique part of the name. Without a count = 1 craft.
 #   -Refresh: run fetch-ah.ps1 first (instant when the API snapshot is < 1 h old).
 #   -All: also list losing recipes in full (by default they are collapsed into one line).
+#   -MySales [-Days N]: own AH results (sold/expired/cancelled/bought) that CraftAdvisor logged from the mailbox.
 param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string]$Seller, [int]$Top = 25, [int]$Batch = 1,
-      [string[]]$Plan, [switch]$Refresh, [switch]$All,
+      [string[]]$Plan, [switch]$Refresh, [switch]$All, [switch]$MySales, [int]$Days = 30,
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 
 if ($Refresh) {
@@ -116,6 +117,7 @@ if (Test-Path $AhSettings) {
         }
     }
 }
+try { & (Join-Path $PSScriptRoot '..\setup\check-addon.ps1') -Settings $AhSettings -Quiet } catch { }   # one line, only when the addon needs action
 "All times are $tzTxt."
 switch ($mSrc) {
     'API'  { "MARKET PRICES: Battle.net API snapshot $(LocalT $apiT), $(Age $apiT) ($apiInfo)  [src=API]" }
@@ -153,6 +155,27 @@ if ($Sellers -or $Seller) {
     $ss.Keys | ForEach-Object { $g = $ss[$_]; [pscustomobject]@{ seller = SellerTag $_; value = [double]$g['value']; listings = [int]$g['listings']; qty = [int]$g['qty']; items = [int]$g['items'] } } |
         Sort-Object value -Descending | Select-Object -First $Top seller, @{ n = 'listed value'; e = { Fmt $_.value } }, listings, qty, items |
         Format-Table -AutoSize | Out-String -Width 200
+    return
+}
+
+if ($MySales) {
+    # own AH results logged by CraftAdvisor from the mailbox (sold / bought / expired / cancelled)
+    $log = if ($db['mySales']) { @($db['mySales'].Values) } else { @() }
+    if (-not $log) { "No own auction mails logged yet: CraftAdvisor reads them when you open a mailbox (addon update + /reload needed), then /reload to save."; return }
+    $cut = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $Days * 86400
+    $log = @($log | Where-Object { [double]$_['t'] -ge $cut })
+    "== My auction results, last $Days days ($($log.Count) mails; time = when the mail arrived, approx.)"
+    $log | Group-Object { $_['item'] } | ForEach-Object { $g = $_.Group
+        $sold = @($g | Where-Object { $_['kind'] -eq 'sold' }); $uq = ($sold | ForEach-Object { [double]$(if ($_['qty']) { $_['qty'] } else { 1 }) } | Measure-Object -Sum).Sum
+        $gross = ($sold | ForEach-Object { [double]$_['price'] } | Measure-Object -Sum).Sum
+        $net = ($sold | ForEach-Object { [double]$_['net'] } | Measure-Object -Sum).Sum
+        $cnt = { param($k) ($g | Where-Object { $_['kind'] -eq $k } | ForEach-Object { [double]$(if ($_['qty']) { $_['qty'] } else { 1 }) } | Measure-Object -Sum).Sum }
+        $last = ($sold | ForEach-Object { [double]$_['t'] } | Measure-Object -Maximum).Maximum
+        [pscustomobject][ordered]@{ item = $_.Name; sold = [int]$uq; 'avg/unit' = $(if ($uq) { Fmt ($gross / $uq) } else { '' }); 'net total' = $(if ($uq) { Fmt $net } else { '' })
+            expired = [int](& $cnt 'expired'); cancelled = [int](& $cnt 'cancelled'); bought = [int](& $cnt 'bought')
+            'last sold' = $(if ($last) { LocalT $last } else { '' }); chars = (($g | ForEach-Object { ($_['char'] -split '-')[0] } | Select-Object -Unique) -join ',') } } |
+        Sort-Object sold -Descending | Out-Rows
+    "  (sold = units; avg/unit = buyout before the 5% cut; net = gold received; expired/cancelled = units returned by mail)"
     return
 }
 
@@ -275,6 +298,31 @@ function Trend($id) {   # listed qty ~3h,2h,1h ago and now; FLOOD; drop from the
                   drop = $(if ($hi -gt 0) { ($hi - $qNow) / $hi } else { 0.0 }); q = $qNow }
     }
     $script:trendCache[$id] = $res; $res }
+# estimated sales over the last 24 h (collector\diff-ah.ps1): id -> [units sold, copper paid]
+$sales24 = @{}; $salesHours = 0
+if ($mSrc -eq 'API' -and $ahData) {
+    $from24 = [long]$apiT - 24 * 3600 + 600; $hrs = @{}
+    foreach ($f in (Get-ChildItem (Join-Path $ahData 'history\sales') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 2)) {
+        foreach ($line in [IO.File]::ReadLines($f.FullName)) {
+            $c1 = $line.IndexOf(','); if ($c1 -lt 1 -or $line[0] -eq 't') { continue }
+            $t = [long]$line.Substring(0, $c1); if ($t -lt $from24 -or $t -gt [long]$apiT + 600) { continue }
+            $hrs[[math]::Floor($t / 3600)] = 1
+            $c2 = $line.IndexOf(',', $c1 + 1); $id = $line.Substring($c1 + 1, $c2 - $c1 - 1)
+            if (-not $want.ContainsKey($id)) { continue }
+            $v = $line.Split(','); $a = $sales24[$id]; if (-not $a) { $a = New-Object double[] 2; $sales24[$id] = $a }
+            $a[0] += [double]$v[3]; $a[1] += [double]$v[4] } }
+    $salesHours = $hrs.Count
+}
+function SoldTxt($id) {   # "units@avg price" over the hours covered, '' without sales data
+    if (-not $salesHours) { return '' }; $a = $sales24[[string]$id]
+    if (-not $a -or $a[0] -le 0) { return "0/$($salesHours)h" }
+    "{0}@{1}/{2}h" -f $a[0], (Fmt ($a[1] / $a[0])), $salesHours }
+function SalesFlags($id, $si) {   # NO-SALES: listed but nothing sold for 6+ h; ASK>SOLD: AH min 25%+ above what really sold
+    if (-not $salesHours -or -not $si -or $si.src -ne 'API') { return @() }
+    $a = $sales24[[string]$id]; $f = @()
+    if ((-not $a -or $a[0] -le 0) -and $salesHours -ge 6 -and $si.n -ge 3) { $f += 'NO-SALES' }
+    if ($a -and $a[0] -ge 2 -and $si.price -gt 1.25 * ($a[1] / $a[0])) { $f += "ASK>SOLD($(Fmt ($a[1] / $a[0])))" }
+    $f }
 function LowTxt($id, $need) {   # AH reagent that is scarce: < 10x the need listed, or < 100x and qty fell >= 40% from the 3h max
     $m = $mItems[[string]$id]; if (-not $m) { return $null }
     $q = [double]$m['q']; $tr = Trend $id; $fell = $tr -and $tr.drop -ge 0.4 -and $q -lt 100 * $need
@@ -360,10 +408,12 @@ if ($Plan) {
         if ($si -and $si.med -and $si.price -lt 0.7 * $si.med) { $fl += 'min<<median' }
         if ($n10 -match '^\d+' -and $n -gt [int]$Matches[0]) { $fl += "cost +10% after $n10" }
         if ($si -and $null -ne $si.q -and $n * $made -gt $si.q) { $fl += 'more than listed' }
+        if ($oid) { $fl += SalesFlags $oid $si }
         [pscustomobject][ordered]@{ recipe = $r['name']; char = $en.e.char; crafts = $n; 'cost/craft' = Fmt $per; sell = Fmt $sell
             BE = $(if ($null -ne $per) { Fmt ($per / ($made * 0.95)) } else { '-' }); vend = Fmt (VendSell $oid)
             'profit/craft' = Fmt $pc; total = $(if ($null -ne $pc) { Fmt ($pc * $n) } else { '-' })
-            depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); '3h qty' = $(if ($tr) { $tr.txt } else { '' }); N10 = $n10; flag = ($fl -join ' ') } }
+            depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); '3h qty' = $(if ($tr) { $tr.txt } else { '' })
+            sold24h = $(if ($oid) { SoldTxt $oid } else { '' }); N10 = $n10; flag = ($fl -join ' ') } }
 
     "== PLAN"
     $recRows | Out-Rows
@@ -415,6 +465,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
       if ($lowTxt) { $flag = ($flag + " LOW-reagent:" + ($lowTxt -join '/')).Trim() }
       $tr = if ($r['output']) { Trend ([string][int]$r['output']) } else { $null }
       if ($tr -and $tr.flood -and $si -and $si.src -eq 'API') { $flag = ($flag + ' FLOOD').Trim() }
+      if ($r['output']) { $sf = SalesFlags ([string][int]$r['output']) $si; if ($sf) { $flag = ($flag + ' ' + ($sf -join ' ')).Trim() } }
       if ($si -and $si.src -ne $mSrc) { $flag = ($flag + " src=$($si.src)").Trim() }
       if ($miss) { $flag = ($flag + " noPrice:" + ($miss -join '/')).Trim() }
       $nowTxt = if ($now -ge 999) { '-' } elseif ($nowV -ne $now) { "$now ($(if ($nowV -ge 999) { 'any' } else { $nowV })v)" } else { "$now" }
@@ -424,7 +475,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
         profit = $profit; margin = if ($null -ne $profit -and $cost -gt 0) { [Math]::Round(100 * $profit / $cost) } else { $null }
         be = if ($made -gt 0 -and -not $miss) { $cost / ($made * 0.95) } else { $null }; vend = if ($oid) { VendSell $oid } else { $null }
         depth = if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" + $(if ($si.s) { "/$($si.s)S" } else { '' }) } else { '' }
-        trend = if ($tr) { $tr.txt } else { '' }; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
+        trend = if ($tr) { $tr.txt } else { '' }; sold = if ($oid) { SoldTxt $oid } else { '' }; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
         make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r } } } }
 
 "Columns: cost = reagents for 1 craft, each bought up the AH ladder for $Batch craft(s) (-Batch), or crafted when cheaper (see 'make'); sell = AH min per unit;"
@@ -433,6 +484,8 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
 "N10 = crafts until one more craft costs >10% more than the first (reagent price tiers), '?' = known price tiers ran out first, 40+ = no rise within 40; (v) in toBuy = sold by a vendor."
 "Flags: FLOOD = listed qty more than doubled vs the 3h low (dumping); LOW-reagent = AH reagent: < 10x the need listed, or < 100x and qty -40% from 3h max;"
 "thin-reagent = cheapest 8 price tiers don't hold enough, the rest priced at >= p25. Losing recipes are collapsed (-All lists them); plan several crafts with -Plan."
+"sold24h = estimated units sold @ avg price / hours of sales data (diff of API snapshots; ah.ps1 sales <item> for detail);"
+"NO-SALES = listed but nothing sold in 6+ h of data; ASK>SOLD(x) = AH min is 25%+ above the avg price that really sold (x): expect to sell nearer x."
 $sortKey = @{ e = { if ($null -eq $_.profit) { -1e12 } else { $_.profit } }; Descending = $true }
 foreach ($g in ($rows | Group-Object char, prof)) {
     ""
@@ -441,7 +494,7 @@ foreach ($g in ($rows | Group-Object char, prof)) {
     $show | Sort-Object $sortKey | ForEach-Object { [pscustomobject][ordered]@{
         recipe = $_.recipe; diff = $_.diff; cost = Fmt $_.cost; sell = Fmt $_.sell
         med = if ($_.med -and $_.sell -and $_.med -gt 1.1 * $_.sell) { Fmt $_.med } else { '' }
-        profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend
+        profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend; sold24h = $_.sold
         now = $_.now; N10 = $(if ($null -ne $_.profit -and $_.profit -gt 0) { CraftsUntil $_.rec } else { '' }); flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } | Out-Rows
     if (-not $All) {
         $lose = @($g.Group | Where-Object { $null -ne $_.profit -and $_.profit -le 0 } | Sort-Object profit -Descending)

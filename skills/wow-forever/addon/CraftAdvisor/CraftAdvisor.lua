@@ -653,6 +653,78 @@ end
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
+-- Own AH results, read from the mailbox while it is open (no automation:
+-- we only read mail headers/invoices the game already shows). Stored in
+-- CraftAdvisorDB.mySales: { kind = sold|bought|expired|cancelled, item, qty, price (total
+-- buyout), net, t (approx. time the mail arrived), exp (mail expiry), char }.
+---------------------------------------------------------------------------
+local MAIL_LIFE = 30 * 86400
+local function SubjectPattern(fmt)   -- "Auction expired: %s" -> "^Auction expired: (.+)$"
+    if type(fmt) ~= "string" then return nil end
+    local p = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)")
+    return "^" .. p .. "$"
+end
+
+local function SameSale(a, b)
+    return a.kind == b.kind and a.item == b.item and a.price == b.price and a.qty == b.qty
+        and math.abs((a.exp or 0) - (b.exp or 0)) < 600
+end
+
+local function ScanMail()
+    if not GetInboxNumItems or not GetInboxHeaderInfo then return end
+    local log = CraftAdvisorDB.mySales or {}
+    CraftAdvisorDB.mySales = log
+    local pats = { expired = SubjectPattern(AUCTION_EXPIRED_MAIL_SUBJECT), cancelled = SubjectPattern(AUCTION_REMOVED_MAIL_SUBJECT) }
+    local now, nBefore, found = time(), #log, {}
+    for i = 1, (GetInboxNumItems() or 0) do
+        local _, _, _, subject, money, _, daysLeft = GetInboxHeaderInfo(i)
+        local e
+        local ok, invType, itemName, player, bid, buyout, _, consignment, _, _, _, count = false
+        if GetInboxInvoiceInfo then
+            ok, invType, itemName, player, bid, buyout, _, consignment, _, _, _, count = pcall(GetInboxInvoiceInfo, i)
+        end
+        if ok and invType == "seller" and itemName then
+            e = { kind = "sold", item = itemName, qty = count or 1, price = buyout or bid, net = money, cut = consignment }
+        elseif ok and invType == "buyer" and itemName then
+            e = { kind = "bought", item = itemName, qty = count or 1, price = buyout or bid }
+        elseif type(subject) == "string" then
+            for kind, p in pairs(pats) do
+                local name = p and subject:match(p)
+                if name then
+                    e = { kind = kind, item = name }
+                    if GetInboxItem then   -- returned item: count is the 4th value on new clients, 3rd on old ones
+                        local r = { GetInboxItem(i, 1) }
+                        e.qty = (#r >= 6 and r[4]) or r[3]
+                    end
+                    e.id = GetInboxItemLink and ItemIDFromLink(GetInboxItemLink(i, 1))
+                end
+            end
+        end
+        if e then
+            e.exp = math.floor(now + (daysLeft or 0) * 86400)
+            table.insert(found, e)
+        end
+    end
+    -- add only mails not logged by an earlier scan (identical sales in one scan are all kept)
+    local added = 0
+    for k, e in ipairs(found) do
+        local inScan, inLog = 0, 0
+        for j = 1, k do if SameSale(found[j], e) then inScan = inScan + 1 end end
+        for j = math.max(1, nBefore - 500), nBefore do if SameSale(log[j], e) then inLog = inLog + 1 end end
+        if inScan > inLog then
+            e.t = e.exp - MAIL_LIFE; e.char = charKey
+            table.insert(log, e); added = added + 1
+        end
+    end
+    while #log > 3000 do table.remove(log, 1) end
+    if added > 0 then
+        print(string.format("|cff33ff99CraftAdvisor|r logged %d new auction mail(s) (sales/expired); /reload or logout saves them", added))
+    end
+end
+
+local function SafeScanMail() pcall(ScanMail) end   -- one function value, so Soon() can coalesce events
+
+---------------------------------------------------------------------------
 local pending = {}
 local function Soon(fn)
     if pending[fn] then return end
@@ -664,6 +736,10 @@ f:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON then
         CraftAdvisorDB = CraftAdvisorDB or {}
         CraftAdvisorDB.version = 1
+        -- which addon build the game actually loaded (scripts compare it with the skill's .toc)
+        local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+        CraftAdvisorDB.addonVersion = meta and meta(ADDON, "Version") or "?"
+        CraftAdvisorDB.addonLoaded = time()
     elseif event == "PLAYER_LOGIN" then
         local realm = GetRealmName()
         charKey = UnitName("player") .. ((realm and realm ~= "") and ("-" .. realm) or "")
@@ -692,6 +768,8 @@ f:SetScript("OnEvent", function(_, event, arg1)
         C_Timer.After(0, function() pcall(CreateAHButtons) end) -- AuctionHouseFrame is load-on-demand
     elseif event == "AUCTION_HOUSE_CLOSED" then
         ahOpen = false
+    elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+        Soon(SafeScanMail)
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
         -- fires for our /ca scan and for Auctionator's full scan; read it shortly after
         C_Timer.After(0.5, ReadReplicate)
@@ -707,6 +785,7 @@ for _, e in ipairs({
     "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED",
     "CRAFT_SHOW", "CRAFT_UPDATE",
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_LIST_UPDATE",
+    "MAIL_SHOW", "MAIL_INBOX_UPDATE",
 }) do
     pcall(f.RegisterEvent, f, e) -- some events may not exist on this client
 end
@@ -730,10 +809,11 @@ SlashCmdList.CRAFTADVISOR = function(msg)
         for name, p in pairs(Char().professions) do
             table.insert(profs, string.format("%s %s/%s (%d recipes)", name, p.rank or "?", p.maxRank or "?", #p.recipes))
         end
-        print("|cff33ff99CraftAdvisor|r " .. (HasAuctionator() and "Auctionator OK" or "|cffff4444Auctionator not found|r"))
+        print("|cff33ff99CraftAdvisor|r v" .. tostring(CraftAdvisorDB.addonVersion) .. "  " .. (HasAuctionator() and "Auctionator OK" or "|cffff4444Auctionator not found|r"))
         print("Professions: " .. (#profs > 0 and table.concat(profs, ", ") or "none scanned - open each profession window"))
         local m = CraftAdvisorDB.market and CraftAdvisorDB.market.latest
         print("Seller tracking: " .. (TrackSellers() and "ON" or "OFF") .. " (settings.json -> addon.trackSellers)")
+        print("Own auction mails logged: " .. #(CraftAdvisorDB.mySales or {}) .. " (read when you open the mailbox)")
         print("Market scan: " .. (m and string.format("%d items, %d min ago", m.itemCount or 0, math.floor((time() - m.time) / 60)) or "none yet"))
         print("/ca scan - full AH scan (at the AH);  /ca update - scan all professions + save;  /ca top [N] - best recipes now;  /ca save - write data to disk (reload)")
     end
