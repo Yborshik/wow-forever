@@ -283,7 +283,7 @@ end
 -- listing at once (server limit: once per 15 min). We read the replicate list
 -- whenever it arrives - from our /ca scan or from Auctionator's full scan.
 -- Per item we store depth (listings, quantity, sellers count) and price
--- points; seller names are NOT stored.
+-- points; seller names are stored only with addon.trackSellers (opt-in).
 ---------------------------------------------------------------------------
 local MAX_HISTORY = 40
 local MAX_ITEM_SELLERS = 10      -- per item: the biggest sellers kept by name
@@ -497,7 +497,7 @@ local function ProfessionLines()
 end
 
 StaticPopupDialogs["CRAFTADVISOR_SAVE"] = {
-    text = "CraftAdvisor: дані оновлено.\nПерезавантажити інтерфейс, щоб записати їх на диск?",
+    text = "CraftAdvisor: data updated.\nReload the UI to write it to disk?",
     button1 = "Reload", button2 = CANCEL or "Cancel",
     OnAccept = function() ReloadUI() end,
     timeout = 0, whileDead = true, hideOnEscape = true,

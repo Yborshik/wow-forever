@@ -5,14 +5,14 @@
 param([string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'), [switch]$Save)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
-$cfg = Get-Content $Settings -Raw | ConvertFrom-Json
-$wow = [Environment]::ExpandEnvironmentVariables($cfg.wowPath)
-$apiPath = [Environment]::ExpandEnvironmentVariables($cfg.apiConfig)
-$api = Get-Content $apiPath -Raw | ConvertFrom-Json
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
+$cfg = Get-WfSettings $Settings
+$wow = $cfg.wowPath
+$apiPath = $cfg.apiConfig
+$api = Get-BnetApi $cfg
 
 # ---- reference prices from the game ----
-$file = Get-ChildItem (Join-Path $wow 'WTF\Account\*\SavedVariables\CraftAdvisor.lua') -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$file = Find-CraftAdvisorFile $wow
 if (-not $file) { throw "No CraftAdvisor data yet. In game: open the AH, press 'Scan market' (or do an Auctionator full scan), Reload, then run this again." }
 $ref = @{}
 foreach ($m in [regex]::Matches([IO.File]::ReadAllText($file.FullName), '\[(\d+)\] = \{([^{}]*)\}')) {
@@ -25,8 +25,7 @@ Write-Host "Reference: $($ref.Count) item prices from $($file.FullName)"
 if ($ref.Count -lt 10) { throw 'Too few in-game prices to compare. Do a market scan in game first.' }
 
 # ---- API ----
-$pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($api.id):$($api.secret)"))
-$token = (Invoke-RestMethod -Method Post -Uri 'https://oauth.battle.net/token' -Headers @{ Authorization = "Basic $pair" } -Body @{ grant_type = 'client_credentials' }).access_token
+$token = Get-BnetToken $api
 $hdr = @{ Authorization = "Bearer $token" }
 $base = "https://$($api.region).api.blizzard.com/data/wow/ruleset/$($api.ruleset)/auctions"
 $houses = (Invoke-RestMethod -Uri "$base/?namespace=$($api.namespace)" -Headers $hdr).auctions
@@ -53,7 +52,7 @@ $results = foreach ($h in $houses) {
     [pscustomobject]@{ house = $id; name = $name; items = $mins.Count; common = $dev.Count; deviation = $med }
 }
 $ranked = $results | Where-Object { $_.common -ge 10 } | Sort-Object deviation
-$ranked | Format-Table house, name, items, common, @{ n = 'median deviation'; e = { '{0:P0}' -f $_.deviation } } -AutoSize | Out-String | Write-Host
+$ranked | Select-Object house, name, items, common, @{ n = 'median deviation'; e = { '{0:P0}' -f $_.deviation } } | Out-Rows | ForEach-Object { Write-Host $_ }
 $best = $ranked | Select-Object -First 1
 if (-not $best) { throw 'No house shares enough items with your in-game prices.' }
 $second = $ranked | Select-Object -Skip 1 -First 1

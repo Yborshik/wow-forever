@@ -13,6 +13,7 @@
 param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string]$Seller, [int]$Top = 25, [int]$Batch = 1,
       [string[]]$Plan, [switch]$Refresh, [switch]$All, [switch]$MySales, [switch]$Journal, [int]$Days = 30,
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, $AhKeep
 
 if ($Refresh) {
     $fa = Join-Path $PSScriptRoot '..\collector\fetch-ah.ps1'
@@ -22,9 +23,9 @@ if ($Refresh) {
 
 if (-not $File) {
     if (-not (Test-Path $AhSettings)) { throw "No -File and no settings at $AhSettings - run setup.cmd first." }
-    $wow = [Environment]::ExpandEnvironmentVariables((Get-Content $AhSettings -Raw | ConvertFrom-Json).wowPath)
-    $File = Get-ChildItem (Join-Path $wow 'WTF\Account\*\SavedVariables\CraftAdvisor.lua') -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+    $wow = (Get-WfSettings $AhSettings).wowPath
+    $caFile = Find-CraftAdvisorFile $wow
+    if ($caFile) { $File = $caFile.FullName }
     if (-not $File) { throw "CraftAdvisor.lua not found under $wow\WTF\Account - run the addon in game and /reload first." }
 }
 
@@ -75,36 +76,15 @@ function Name($id) { $id = [string]$id
     if ($items[$id] -and $items[$id]['name']) { return $items[$id]['name'] }
     if ($mItems[$id] -and $mItems[$id]['name']) { return $mItems[$id]['name'] }
     return "#$id" }
-function Fmt($c) { if ($null -eq $c) { return '-' }; $neg = $c -lt 0; $c = [Math]::Abs([Math]::Round($c))
-    $g = [Math]::Floor($c / 10000); $sv = [Math]::Floor(($c % 10000) / 100); $cu = $c % 100
-    $r = if ($g) { "{0}g{1:00}s" -f $g, $sv } elseif ($sv) { "{0}s{1:00}c" -f $sv, $cu } else { "{0}c" -f $cu }
-    if ($neg) { "-$r" } else { $r } }
-
-function LocalT($unix) { "{0:dd.MM HH:mm}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$unix).LocalDateTime }
 function Age($unix) { if (-not $unix) { return '' }
     $m = [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$unix) / 60)
     if ($m -lt 60) { "$m min ago" } elseif ($m -lt 2880) { "{0}h{1:00} ago" -f [Math]::Floor($m / 60), ($m % 60) } else { "$([Math]::Floor($m / 1440)) days ago" } }
-function Pct($new, $old) { if (-not $old -or $null -eq $new) { return '' }; '{0:+0;-0;0}%' -f (100 * ([double]$new - [double]$old) / [double]$old) }
-# Plain aligned table that never drops columns (Format-Table does in narrow hosts)
-function Out-Rows {
-    param([Parameter(ValueFromPipeline = $true)]$InputObject)
-    begin { $list = New-Object System.Collections.Generic.List[object] }
-    process { if ($null -ne $InputObject) { $list.Add($InputObject) } }
-    end {
-        if ($list.Count -eq 0) { '  (none)'; return }
-        $cols = @($list[0].PSObject.Properties | ForEach-Object { $_.Name })
-        $w = @{}; foreach ($c in $cols) { $w[$c] = $c.Length }
-        foreach ($r in $list) { foreach ($c in $cols) { $l = ([string]$r.$c).Length; if ($l -gt $w[$c]) { $w[$c] = $l } } }
-        '  ' + (($cols | ForEach-Object { $_.PadRight($w[$_]) }) -join '  ')
-        foreach ($r in $list) { '  ' + (($cols | ForEach-Object { ([string]$r.$_).PadRight($w[$_]) }) -join '  ').TrimEnd() }
-    }
-}
 $tz = [TimeZoneInfo]::Local.BaseUtcOffset; $tzTxt = "local time, UTC{0}{1:hh\:mm}" -f $(if ($tz -lt 0) { '-' } else { '+' }), $tz
 $mSrc = if ($mk) { 'game' } else { $null }   # where $mItems came from: game | API
 # Battle.net API snapshot (fetch-ah.ps1): used instead of the in-game scan when newer
 $ahData = $null
 if (Test-Path $AhSettings) {
-    $ahData = [Environment]::ExpandEnvironmentVariables((Get-Content $AhSettings -Raw | ConvertFrom-Json).dataDir)
+    $ahData = (Get-WfSettings $AhSettings).dataDir
     $lp = Join-Path $ahData 'latest.json'
     if (Test-Path $lp) {
         $al = Get-Content $lp -Raw | ConvertFrom-Json
@@ -134,7 +114,7 @@ $invT = ($db['chars'].Values | ForEach-Object { $_['bagsScanned'] } | Measure-Ob
 
 if ($Sellers -or $Seller) {
     $ss = if ($mk) { $mk['sellers'] } else { $null }
-    if (-not $ss) { "No seller data: tick 'Sellers' on the AH window (or /ca sellers on), then Scan market + Reload."; return }
+    if (-not $ss) { "No seller data: set `"addon`": { `"trackSellers`": true } in settings.json, run setup.ps1 -AddonOnly, /reload in game, then Scan market + Reload."; return }
     $scanT = [DateTimeOffset]::FromUnixTimeSeconds([long]$mk['time']).LocalDateTime
     if ($Seller) {
         "== $Seller in scan $scanT"
@@ -145,7 +125,7 @@ if ($Sellers -or $Seller) {
             foreach ($e in ($sv -split ',')) { $f = $e -split ':'
                 if ($f[0] -eq $Seller) { [pscustomobject]@{ item = Name $id; id = $id; qty = [int]$f[1]; min = Fmt ([double]$f[2]); listings = [int]$f[3]
                     marketMin = Fmt $gameItems[$id]['min']; marketQty = [int]$gameItems[$id]['q']; share = '{0:P0}' -f ([double]$f[1] / [double]$gameItems[$id]['q']) } } } }
-        $rows | Sort-Object qty -Descending | Format-Table -AutoSize | Out-String -Width 220
+        $rows | Sort-Object qty -Descending | Out-Rows
         $sh = if ($db['market']['sellerHistory']) { $db['market']['sellerHistory'][$Seller] } else { $null }
         if ($sh) { "  history (time listings qty value items):"; foreach ($h in $sh.Values) { $f = $h -split ':'
             "    {0:dd.MM HH:mm}  {1}  {2}  {3}  {4}" -f [DateTimeOffset]::FromUnixTimeSeconds([long]$f[0]).LocalDateTime, $f[1], $f[2], (Fmt ([double]$f[3])), $f[4] } }
@@ -154,8 +134,7 @@ if ($Sellers -or $Seller) {
     }
     "Top sellers by listed value, scan $scanT ($($ss.Count) sellers)"
     $ss.Keys | ForEach-Object { $g = $ss[$_]; [pscustomobject]@{ seller = SellerTag $_; value = [double]$g['value']; listings = [int]$g['listings']; qty = [int]$g['qty']; items = [int]$g['items'] } } |
-        Sort-Object value -Descending | Select-Object -First $Top seller, @{ n = 'listed value'; e = { Fmt $_.value } }, listings, qty, items |
-        Format-Table -AutoSize | Out-String -Width 200
+        Sort-Object value -Descending | Select-Object -First $Top seller, @{ n = 'listed value'; e = { Fmt $_.value } }, listings, qty, items | Out-Rows
     return
 }
 
@@ -425,8 +404,8 @@ if ($Plan) {
         $oid = if ($r['output']) { [string][int]$r['output'] } else { $null }
         $si = if ($oid) { SellInfo $oid } else { $null }; $sell = if ($si) { $si.price } else { $null }
         $c = CraftCost $r $n; $per = if ($c) { $c.total / $n } else { $null }
-        if ($sell) { $rev += $sell * $made * $n * 0.95 }
-        $pc = if ($sell -and $null -ne $per) { $sell * $made * 0.95 - $per } else { $null }
+        if ($sell) { $rev += $sell * $made * $n * $AhKeep }
+        $pc = if ($sell -and $null -ne $per) { $sell * $made * $AhKeep - $per } else { $null }
         $n10 = CraftsUntil $r; $tr = if ($oid) { Trend $oid } else { $null }
         $fl = @()
         if ($tr -and $tr.flood) { $fl += 'FLOOD' }
@@ -436,7 +415,7 @@ if ($Plan) {
         if ($si -and $null -ne $si.q -and $n * $made -gt $si.q) { $fl += 'more than listed' }
         if ($oid) { $fl += SalesFlags $oid $si }
         [pscustomobject][ordered]@{ recipe = $r['name']; char = $en.e.char; crafts = $n; 'cost/craft' = Fmt $per; sell = Fmt $sell
-            BE = $(if ($null -ne $per) { Fmt ($per / ($made * 0.95)) } else { '-' }); vend = Fmt (VendSell $oid)
+            BE = $(if ($null -ne $per) { Fmt ($per / ($made * $AhKeep)) } else { '-' }); vend = Fmt (VendSell $oid)
             'profit/craft' = Fmt $pc; total = $(if ($null -ne $pc) { Fmt ($pc * $n) } else { '-' })
             depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); '3h qty' = $(if ($tr) { $tr.txt } else { '' })
             sold24h = $(if ($oid) { SoldTxt $oid } else { '' }); N10 = $n10; flag = ($fl -join ' ') } }
@@ -481,7 +460,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
           if ($u -and -not $u.make -and $mSrc -and $script:costSrc[$id] -eq $mSrc -and $have -lt $q * $Batch) { $lt = LowTxt $id ($q * $Batch); if ($lt) { $lowTxt += $lt } } }
       $made = ([double]$r['minMade'] + [double]$r['maxMade']) / 2
       $si = if ($r['output']) { SellInfo ([string][int]$r['output']) } else { $null }
-      $profit = if ($si -and -not $miss) { $si.price * $made * 0.95 - $cost } else { $null }
+      $profit = if ($si -and -not $miss) { $si.price * $made * $AhKeep - $cost } else { $null }
       $flag = ''
       if ($si -and $si.med -and $si.price -lt 0.7 * $si.med) { $flag = 'min<<median' }
       if ($si -and $si.n -eq 1) { $flag = ($flag + ' 1-listing').Trim() }
@@ -499,7 +478,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
       [pscustomobject]@{ char = $ck; prof = "$pk $([int]$p['rank'])/$([int]$p['maxRank'])"; recipe = $r['name']; diff = $r['difficulty']
         cost = $cost; sell = if ($si) { $si.price } else { $null }; med = if ($si) { $si.med } else { $null }
         profit = $profit; margin = if ($null -ne $profit -and $cost -gt 0) { [Math]::Round(100 * $profit / $cost) } else { $null }
-        be = if ($made -gt 0 -and -not $miss) { $cost / ($made * 0.95) } else { $null }; vend = if ($oid) { VendSell $oid } else { $null }
+        be = if ($made -gt 0 -and -not $miss) { $cost / ($made * $AhKeep) } else { $null }; vend = if ($oid) { VendSell $oid } else { $null }
         depth = if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" + $(if ($si.s) { "/$($si.s)S" } else { '' }) } else { '' }
         trend = if ($tr) { $tr.txt } else { '' }; sold = if ($oid) { SoldTxt $oid } else { '' }; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
         make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r } } } }
@@ -512,6 +491,8 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
 "thin-reagent = cheapest 8 price tiers don't hold enough, the rest priced at >= p25. Losing recipes are collapsed (-All lists them); plan several crafts with -Plan."
 "sold24h = estimated units sold @ avg price / hours of sales data (diff of API snapshots; ah.ps1 sales <item> for detail);"
 "NO-SALES = listed but nothing sold in 6+ h of data; ASK>SOLD(x) = AH min is 25%+ above the avg price that really sold (x): expect to sell nearer x."
+"profit = sell x made - cost, after the 5% AH cut; make = reagents cheaper to craft than to buy (make-cost<buy-cost, other char in brackets); toBuy = shortfall for 1 craft after bags+bank."
+"Other flags: min<<median = one cheap lot; 1-listing; not-listed-now / stale-reagent / src=Auct = an Auctionator fallback price (may be stale); noPrice:<reagents> = no price anywhere."
 $sortKey = @{ e = { if ($null -eq $_.profit) { -1e12 } else { $_.profit } }; Descending = $true }
 foreach ($g in ($rows | Group-Object char, prof)) {
     ""
@@ -535,7 +516,7 @@ foreach ($g in ($rows | Group-Object char, prof)) {
     $chance = @{ optimal = 1.0; medium = 0.6; easy = 0.2 }
     $g.Group | Where-Object { $chance.ContainsKey([string]$_.diff) -and -not $_.noPrice } | ForEach-Object {
         $oid = [string][int]$_.output
-        $back = if ($null -ne $_.sell) { $_.sell * $_.made * 0.95 } elseif ($items[$oid] -and $items[$oid]['vendorSell']) { [double]$items[$oid]['vendorSell'] * $_.made } else { 0 }
+        $back = if ($null -ne $_.sell) { $_.sell * $_.made * $AhKeep } elseif ($items[$oid] -and $items[$oid]['vendorSell']) { [double]$items[$oid]['vendorSell'] * $_.made } else { 0 }
         $net = $_.cost - $back
         [pscustomobject]@{ recipe = $_.recipe; diff = $_.diff; net = $net; per = $net / $chance[[string]$_.diff]; depth = $_.depth; flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } |
         Sort-Object per | Select-Object -First 6 | ForEach-Object { [pscustomobject][ordered]@{

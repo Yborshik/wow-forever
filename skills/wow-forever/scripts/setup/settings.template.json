@@ -20,6 +20,6 @@
 
   "addon": {
     "_comment": "Copied into the CraftAdvisor addon (Config.lua) by setup.cmd and ah-watch; /reload in game to apply.",
-    "trackSellers": true
+    "trackSellers": false
   }
 }

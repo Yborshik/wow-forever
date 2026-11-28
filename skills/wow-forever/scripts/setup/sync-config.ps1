@@ -3,8 +3,9 @@
 # Called by setup.ps1 and every ah-watch cycle. Prints "changed" when the file was rewritten.
 param([string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 $ErrorActionPreference = 'Stop'
-$cfg = Get-Content $Settings -Raw | ConvertFrom-Json
-$wow = [Environment]::ExpandEnvironmentVariables([string]$cfg.wowPath)
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
+$cfg = Get-WfSettings $Settings
+$wow = $cfg.wowPath
 $dir = Join-Path $wow 'Interface\AddOns\CraftAdvisor'
 if (-not $wow -or -not (Test-Path $dir)) { Write-Output 'addon not installed - run setup.cmd'; return }
 

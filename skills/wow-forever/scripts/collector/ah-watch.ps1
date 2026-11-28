@@ -7,13 +7,24 @@ $ErrorActionPreference = 'Stop'
 $fetch = Join-Path $PSScriptRoot 'fetch-ah.ps1'
 try { $Host.UI.RawUI.WindowTitle = 'WoW Forever AH watcher' } catch {}
 
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
+
 function Read-Settings {
-    $c = Get-Content $Settings -Raw | ConvertFrom-Json
-    [pscustomobject]@{
-        DataDir = [Environment]::ExpandEnvironmentVariables($c.dataDir)
-        Minute  = if ($null -ne $c.fetchMinute) { [int]$c.fetchMinute } else { 25 }
-        Retry   = if ($null -ne $c.retryMinutes) { [int]$c.retryMinutes } else { 5 }
-    }
+    $c = Get-WfSettings $Settings
+    [pscustomobject]@{ DataDir = $c.dataDir; Minute = [int]$c.fetchMinute; Retry = [int]$c.retryMinutes }
+}
+# The launcher next to settings.json points at the skill version that ran setup last.
+# If that is not this copy, a newer version was installed while this window kept running.
+function Test-Launcher {
+    try {
+        $l = Join-Path (Split-Path $Settings) 'ah-watch.cmd'
+        if (-not (Test-Path $l)) { return }
+        $m = [regex]::Match((Get-Content $l -Raw), 'set "TARGET=([^"]+)"')
+        if (-not $m.Success) { return }
+        $t = (Split-Path ([Environment]::ExpandEnvironmentVariables($m.Groups[1].Value))).TrimEnd('\')
+        $me = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path.TrimEnd('\')
+        if ($t -ne $me) { Write-Host ''; Write-Host "   another skill version is installed at $t - close this window and start ah-watch again to use it" -ForegroundColor Yellow }
+    } catch { }
 }
 function Get-SnapshotUnix($dataDir) {
     $p = Join-Path $dataDir 'latest.json'
@@ -59,6 +70,7 @@ Write-Host "schedule: every hour at :$('{0:00}' -f $s.Minute), retry every $($s.
 $errors = 0
 while ($true) {
     $s = Read-Settings          # pick up settings edits without restarting
+    Test-Launcher
     try {
         $sync = & (Join-Path $PSScriptRoot '..\setup\sync-config.ps1') -Settings $Settings
         if ($sync -match 'changed') { Write-Host ''; Write-Host "   $sync" -ForegroundColor Yellow }

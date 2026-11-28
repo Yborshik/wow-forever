@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 
-function Expand-Path($p) { [Environment]::ExpandEnvironmentVariables($p) }
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
 function Write-Log($msg) {
     $line = "{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $msg
     Write-Output $line
@@ -18,8 +18,8 @@ function Write-Log($msg) {
 }
 
 # ---------- settings ----------
-$cfg = Get-Content $Settings -Raw | ConvertFrom-Json
-$script:dataDir = Expand-Path $cfg.dataDir
+$cfg = Get-WfSettings $Settings
+$script:dataDir = $cfg.dataDir
 $rawDir = Join-Path $dataDir 'raw'
 $hourDir = Join-Path $dataDir 'history\hourly'
 $dayDir = Join-Path $dataDir 'history\daily'
@@ -47,15 +47,14 @@ if (-not $Force -and (Test-Path (Join-Path $dataDir 'latest.json'))) {
 }
 
 # ---------- API ----------
-$apiPath = Expand-Path $cfg.apiConfig
+$apiPath = $cfg.apiConfig
 if (-not (Test-Path $apiPath)) { Write-Log "no API credentials at $apiPath - run setup.cmd"; exit 1 }
 $api = Get-Content $apiPath -Raw | ConvertFrom-Json
 if (-not $api.house -or [int]$api.house -eq 0) {
     Write-Log "auction house id not set in $apiPath - do one in-game 'Scan market' + Reload, then run scripts\setup\find-house.ps1 -Save"
     exit 1
 }
-$pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($api.id):$($api.secret)"))
-$token = (Invoke-RestMethod -Method Post -Uri 'https://oauth.battle.net/token' -Headers @{ Authorization = "Basic $pair" } -Body @{ grant_type = 'client_credentials' }).access_token
+$token = Get-BnetToken $api
 $base = "https://$($api.region).api.blizzard.com/data/wow/ruleset/$($api.ruleset)/auctions/$($api.house)"
 $paths = @{ commodities = "$base/commodities?namespace=$($api.namespace)"; items = "$($base)?namespace=$($api.namespace)" }
 
@@ -66,12 +65,6 @@ $client.Timeout = [TimeSpan]::FromMinutes(5)
 $client.DefaultRequestHeaders.Add('Authorization', "Bearer $token")
 $client.DefaultRequestHeaders.Add('Accept-Encoding', 'gzip')
 
-function Read-GzipText([byte[]]$bytes) {
-    $ms = New-Object IO.MemoryStream(, $bytes)
-    $gz = New-Object IO.Compression.GZipStream($ms, [IO.Compression.CompressionMode]::Decompress)
-    $sr = New-Object IO.StreamReader($gz, [Text.Encoding]::UTF8)
-    try { $sr.ReadToEnd() } finally { $sr.Dispose() }
-}
 function ConvertTo-Gzip([byte[]]$bytes) {
     $ms = New-Object IO.MemoryStream
     $gz = New-Object IO.Compression.GZipStream($ms, [IO.Compression.CompressionMode]::Compress)
@@ -121,7 +114,7 @@ if (-not $newData -and -not $Force -and $state['lastSummary'] -eq $snapUnix) { W
 $agg = @{}   # itemId -> List of [price, qty]
 $totalAuctions = 0
 foreach ($ep in $snapFiles.Keys) {
-    $json = Read-GzipText ([IO.File]::ReadAllBytes($snapFiles[$ep].FullName)) | ConvertFrom-Json
+    $json = Read-GzipFile $snapFiles[$ep].FullName | ConvertFrom-Json
     foreach ($a in $json.auctions) {
         $q = [int]$a.quantity
         if ($q -le 0) { continue }

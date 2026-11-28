@@ -25,35 +25,13 @@ $ErrorActionPreference = 'Stop'
 $Args2 = @($Args2 | ForEach-Object { $_ } | ForEach-Object { [string]$_ })
 
 # ---------------- common ----------------
-$cfg = Get-Content $Settings -Raw | ConvertFrom-Json
-$dataDir = [Environment]::ExpandEnvironmentVariables($cfg.dataDir)
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, API helpers
+trap { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }   # one short line, no stack trace (saves tokens)
+$cfg = Get-WfSettings $Settings
+$dataDir = $cfg.dataDir
 $indexPath = Join-Path $dataDir 'items.json'
 $hourDir = Join-Path $dataDir 'history\hourly'
 $dayDir = Join-Path $dataDir 'history\daily'
-
-function Fmt($c) {
-    if ($null -eq $c -or $c -eq '') { return '-' }
-    $c = [double]$c; $neg = $c -lt 0; $c = [Math]::Abs([Math]::Round($c))
-    $g = [Math]::Floor($c / 10000); $s = [Math]::Floor(($c % 10000) / 100); $cu = $c % 100
-    $r = if ($g) { "{0}g{1:00}s" -f $g, $s } elseif ($s) { "{0}s{1:00}c" -f $s, $cu } else { "{0}c" -f $cu }
-    if ($neg) { "-$r" } else { $r }
-}
-function Pct($new, $old) { if (-not $old -or $null -eq $new) { return '' }; $p = ([double]$new - [double]$old) / [double]$old; '{0:+0;-0;0}%' -f ($p * 100) }
-# Plain aligned table that never drops columns (Format-Table does in narrow hosts)
-function Out-Rows {
-    param([Parameter(ValueFromPipeline = $true)]$InputObject)
-    begin { $list = New-Object System.Collections.Generic.List[object] }
-    process { if ($null -ne $InputObject) { $list.Add($InputObject) } }
-    end {
-        if ($list.Count -eq 0) { '  (none)'; return }
-        $cols = @($list[0].PSObject.Properties | ForEach-Object { $_.Name })
-        $w = @{}; foreach ($c in $cols) { $w[$c] = $c.Length }
-        foreach ($r in $list) { foreach ($c in $cols) { $l = ([string]$r.$c).Length; if ($l -gt $w[$c]) { $w[$c] = $l } } }
-        '  ' + (($cols | ForEach-Object { $_.PadRight($w[$_]) }) -join '  ')
-        foreach ($r in $list) { '  ' + (($cols | ForEach-Object { ([string]$r.$_).PadRight($w[$_]) }) -join '  ').TrimEnd() }
-    }
-}
-function LocalT($unix) { '{0:dd.MM HH:mm}' -f [DateTimeOffset]::FromUnixTimeSeconds([long]$unix).LocalDateTime }
 
 $script:latest = $null
 function Get-Latest {
@@ -125,29 +103,18 @@ function Get-SnapshotAt([long]$target) {
     @{ time = $best; items = $res }
 }
 
-function Read-GzText($path) {
-    $fs = [IO.File]::OpenRead($path)
-    $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
-    $sr = New-Object IO.StreamReader($gz)
-    try { $sr.ReadToEnd() } finally { $sr.Dispose() }
-}
-
 # ---------------- index ----------------
 function Update-Index {
-    $api = Get-Content ([Environment]::ExpandEnvironmentVariables($cfg.apiConfig)) -Raw | ConvertFrom-Json
-    $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($api.id):$($api.secret)"))
-    $tok = (Invoke-RestMethod -Method Post -Uri 'https://oauth.battle.net/token' -Headers @{ Authorization = "Basic $pair" } -Body @{ grant_type = 'client_credentials' }).access_token
+    $api = Get-BnetApi $cfg
+    $tok = Get-BnetToken $api
     $hdr = @{ Authorization = "Bearer $tok" }
     $ns = $api.namespace -replace '^dynamic-', 'static-'
     $idx = Get-Index
     # ids we care about: everything in the latest snapshot + CraftAdvisor items
     $need = New-Object System.Collections.Generic.HashSet[int]
     foreach ($p in (Get-Latest).items.PSObject.Properties) { [void]$need.Add([int]$p.Name) }
-    $wow = [Environment]::ExpandEnvironmentVariables([string]$cfg.wowPath)
-    if ($wow) {
-        $ca = Get-ChildItem (Join-Path $wow 'WTF\Account\*\SavedVariables\CraftAdvisor.lua') -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($ca) { foreach ($m in [regex]::Matches([IO.File]::ReadAllText($ca.FullName), '\[(\d+)\] = \{')) { [void]$need.Add([int]$m.Groups[1].Value) } }
-    }
+    $ca = Find-CraftAdvisorFile $cfg.wowPath
+    if ($ca) { foreach ($m in [regex]::Matches([IO.File]::ReadAllText($ca.FullName), '\[(\d+)\] = \{')) { [void]$need.Add([int]$m.Groups[1].Value) } }
     # Sources, in order (src field): forever = static-forever namespace; classic = static-classic1x
     # (old items Forever didn't re-publish, e.g. 647 Destiny; vendor prices may differ in Forever);
     # game = names CraftAdvisor saw in game (also brand-new Forever items the API doesn't have);
@@ -220,9 +187,6 @@ function Update-Index {
 }
 
 # ---------------- commands ----------------
-# errors: one short line, no PowerShell stack trace (saves tokens), exit code 1
-trap { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }
-
 switch ($Command) {
     'index' { Update-Index }
 
@@ -284,7 +248,7 @@ switch ($Command) {
         foreach ($ep in 'commodities', 'items') {
             $f = Get-ChildItem $rawDir -Filter "*Z_$ep.json.gz" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
             if (-not $f) { continue }; $snap = $f.Name.Substring(0, 16)
-            $txt = Read-GzText $f.FullName
+            $txt = Read-GzipFile $f.FullName
             $needle = '"item":{"id":' + $id
             $pos = 0
             while (($pos = $txt.IndexOf($needle, $pos)) -ge 0) {
@@ -391,7 +355,7 @@ switch ($Command) {
         $cheap = foreach ($p in $L.items.PSObject.Properties) { $m = $p.Value
             if ($m.n -ge 3 -and [double]$m.p25 -gt 0 -and [double]$m.min -lt 0.6 * [double]$m.p25) {
                 $first = ($m.ladder -split ',')[0].Split(':')
-                [pscustomobject]@{ id = [int]$p.Name; name = Name $p.Name; min = Fmt $m.min; p25 = Fmt $m.p25; med = Fmt $m.med; qtyAtMin = [int]$first[1]; gain = ([double]$m.p25 * 0.95 - [double]$m.min) * [int]$first[1] } } }
+                [pscustomobject]@{ id = [int]$p.Name; name = Name $p.Name; min = Fmt $m.min; p25 = Fmt $m.p25; med = Fmt $m.med; qtyAtMin = [int]$first[1]; gain = ([double]$m.p25 * $AhKeep - [double]$m.min) * [int]$first[1] } } }
         $cheap | Sort-Object gain -Descending | Select-Object -First $Top id, name, min, p25, med, qtyAtMin, @{ n = 'resell@p25'; e = { Fmt $_.gain } } | Out-Rows
     }
 

@@ -13,7 +13,7 @@ Read **`%USERPROFILE%\wow-forever-ah\profile.md`** for the game folder, account,
 - If it doesn't exist, the tools are not set up for this user: read `docs\setup.md`.
 - When you learn something lasting about the user (professions, goals, preferences), **add it to profile.md, not to this skill.**
 
-Then check the addon version: `& "<skill>\scripts\setup\check-addon.ps1"` (skill vs installed in game vs last loaded by the game). On `ADDON ACTION:` do what it says. Reinstalling with `setup.ps1 -AddonOnly -NonInteractive` is safe to run yourself. Then tell the user to `/reload`. `analyze.ps1` repeats this check in its header.
+Addon version: `analyze.ps1` checks it by itself and prints an `ADDON ACTION:` line at the top when something is off (skill vs installed in game vs last loaded by the game). Do what that line says. Reinstalling with `setup.ps1 -AddonOnly -NonInteractive` is safe to run yourself; then tell the user to `/reload`. Run `scripts\setup\check-addon.ps1` directly only when you don't run `analyze.ps1` (e.g. after editing the addon).
 
 ## Sub-skills (`docs\`): read only the one you need
 
@@ -32,6 +32,7 @@ addon\CraftAdvisor\           in-game addon source (deploy: setup.ps1 -AddonOnly
 scripts\setup\                setup.ps1, sync-config.ps1, find-house.ps1, check-addon.ps1, settings.template.json
 scripts\collector\            fetch-ah.ps1 (one AH download), diff-ah.ps1 (sales estimate), ah-watch.ps1 (hourly loop)
 scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit)
+scripts\lib\                  common.ps1 (helpers every script dot-sources)
 docs\                         sub-skills
 ..\..\README.md               human guide (Ukrainian), at the repo/plugin root
 ```

@@ -15,12 +15,13 @@
 # Usage: diff-ah.ps1 [-Settings path] [-Rebuild]
 param(
     [string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'),
-    [switch]$Rebuild   # forget what was processed and rebuild the hourly sales files from the raw files
+    [switch]$Rebuild   # redo the hours the raw files still cover; older rows of the hourly sales files are kept
 )
 $ErrorActionPreference = 'Stop'
 
-$cfg = Get-Content $Settings -Raw | ConvertFrom-Json
-$dataDir = [Environment]::ExpandEnvironmentVariables($cfg.dataDir)
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
+$cfg = Get-WfSettings $Settings
+$dataDir = $cfg.dataDir
 $rawDir = Join-Path $dataDir 'raw'
 $salesDir = Join-Path $dataDir 'history\sales'
 $salesDayDir = Join-Path $dataDir 'history\sales-daily'
@@ -28,20 +29,34 @@ foreach ($d in $salesDir, $salesDayDir) { New-Item -ItemType Directory -Force -P
 $statePath = Join-Path $dataDir 'sales-state.json'
 $header = 'time,item,from,sold,soldValue,certain,cancel,ended,new,newLots'
 
-$done = @{}
-if ($Rebuild) { Get-ChildItem $salesDir -Filter '*.csv' | Remove-Item -Force }
-elseif (Test-Path $statePath) { (Get-Content $statePath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $done[$_.Name] = $_.Value } }
-
-function Read-Gz($path) {
-    $fs = [IO.File]::OpenRead($path)
-    $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
-    $sr = New-Object IO.StreamReader($gz)
-    try { $sr.ReadToEnd() } finally { $sr.Dispose() }
-}
 function Get-SnapUnix($file) {
     $t = [DateTime]::SpecifyKind([datetime]::ParseExact($file.Name.Substring(0, 16), 'yyyy-MM-ddTHH-mm', $null), 'Utc')
     [long]([DateTimeOffset]$t).ToUnixTimeSeconds()
 }
+
+$done = @{}
+# -Rebuild redoes only what the raw files still cover: rows older than the first pair that can be
+# diffed again are kept (raw files live rawRetentionDays, the hourly sales files much longer).
+$rebuildFrom = $null
+if ($Rebuild) {
+    $firstT = foreach ($ep in $cfg.endpoints) {
+        $rf = @(Get-ChildItem $rawDir -Filter "*Z_$ep.json.gz" -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($rf.Count -ge 2) { Get-SnapUnix $rf[1] }
+    }
+    $rebuildFrom = ($firstT | Measure-Object -Minimum).Minimum
+    if ($null -eq $rebuildFrom) { Write-Output 'sales: nothing to rebuild (fewer than two raw snapshots per endpoint) - existing data kept' }
+}
+if ($null -ne $rebuildFrom) {
+    foreach ($f in Get-ChildItem $salesDir -Filter '*.csv') {
+        $all = [IO.File]::ReadAllLines($f.FullName)
+        $keep = @($all | Where-Object { $_ -and ($_[0] -eq 't' -or [long]$_.Substring(0, $_.IndexOf(',')) -lt $rebuildFrom) })
+        if ($keep.Count -eq $all.Count) { continue }
+        if ($keep.Count -le 1) { Remove-Item $f.FullName -Force }
+        else { [IO.File]::WriteAllLines($f.FullName, [string[]]$keep, [Text.Encoding]::ASCII) }
+        Write-Output "sales: rebuild - dropped $($all.Count - $keep.Count) rows from $($f.Name), kept $([Math]::Max(0, $keep.Count - 1)) older ones"
+    }
+}
+elseif (Test-Path $statePath) { (Get-Content $statePath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $done[$_.Name] = $_.Value } }
 
 # commodities: {"id":1,"item":{"id":2},"quantity":3,"unit_price":4,"time_left":"SHORT"}
 $reC = [regex]'\{"id":(\d+),"item":\{"id":(\d+)\},"quantity":(\d+),"unit_price":(\d+),"time_left":"(\w+)"'
@@ -51,7 +66,7 @@ $reCtx = [regex]',"context":\d+'
 
 # auction id -> @(itemId, variantKey, unitPrice (-1 = bid only), qty, timeLeft)
 function Read-Snap($path, $ep) {
-    $txt = Read-Gz $path
+    $txt = Read-GzipFile $path
     $map = New-Object 'System.Collections.Generic.Dictionary[long,object]'
     if ($ep -eq 'commodities') {
         foreach ($m in $reC.Matches($txt)) { $g = $m.Groups

@@ -24,7 +24,8 @@ function Get-VerKey($v) { try { [version]($v -replace '[^\d\.]', '') } catch { [
 
 $skillV = Get-TocVersion $skillAddon
 if (-not (Test-Path $Settings)) { Write-Output "ADDON ACTION: no settings.json - run setup (scripts\setup\setup.ps1); skill addon v$skillV"; exit 0 }
-$wow = [Environment]::ExpandEnvironmentVariables((Get-Content $Settings -Raw | ConvertFrom-Json).wowPath)
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')
+$wow = (Get-WfSettings $Settings).wowPath
 $instDir = Join-Path $wow 'Interface\AddOns\CraftAdvisor'
 $fix = 'run: powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\setup\setup.ps1" -AddonOnly -NonInteractive, then /reload in game'
 
@@ -42,7 +43,7 @@ foreach ($f in Get-ChildItem $skillAddon -File) {
 
 # what the game loaded last
 $loadedV = $null; $loadedT = $null
-$sv = Get-ChildItem (Join-Path $wow 'WTF\Account\*\SavedVariables\CraftAdvisor.lua') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$sv = Find-CraftAdvisorFile $wow
 if ($sv) {
     $txt = [IO.File]::ReadAllText($sv.FullName)
     $m = [regex]::Match($txt, '\["addonVersion"\]\s*=\s*"([^"]*)"'); if ($m.Success) { $loadedV = $m.Groups[1].Value }
