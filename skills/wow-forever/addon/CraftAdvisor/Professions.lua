@@ -1,6 +1,6 @@
--- CraftAdvisor: known recipes (modern profession window + classic trade skill / craft windows), /ca update
+-- CraftAdvisor: known recipes, scanned only by the "Scan professions" button / /ca update (modern profession window)
 local _, ns = ...
-local Char, ItemIDFromLink = ns.Char, ns.ItemIDFromLink
+local Char = ns.Char
 
 ---------------------------------------------------------------------------
 -- Professions
@@ -50,72 +50,6 @@ local function ScanModern()
     Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time() }
     print(string.format("|cff33ff99CraftAdvisor|r scanned %s: %d recipes", prof, #recipes))
     return true
-end
-
-local function ScanTradeSkill()
-    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs then
-        local ok, res = pcall(ScanModern)
-        if not ok then print("|cffff4444CraftAdvisor scan error:|r " .. tostring(res)) end
-        if ok and res then return end
-        -- modern API found nothing: fall through to the classic one
-    end
-    if not GetTradeSkillLine or not GetNumTradeSkills then return end
-    local prof, rank, maxRank = GetTradeSkillLine()
-    if not prof or prof == "UNKNOWN" then return end
-    local recipes = {}
-    for i = 1, GetNumTradeSkills() do
-        local name, kind = GetTradeSkillInfo(i)
-        if name and kind ~= "header" and kind ~= "subheader" then
-            local minMade, maxMade = 1, 1
-            if GetTradeSkillNumMade then minMade, maxMade = GetTradeSkillNumMade(i) end
-            local r = {
-                name = name,
-                difficulty = kind,
-                output = ItemIDFromLink(GetTradeSkillItemLink(i)),
-                minMade = minMade or 1,
-                maxMade = maxMade or minMade or 1,
-                reagents = {},
-            }
-            if GetTradeSkillCooldown then r.cooldown = GetTradeSkillCooldown(i) end
-            for j = 1, GetTradeSkillNumReagents(i) do
-                local _, _, qty = GetTradeSkillReagentInfo(i, j)
-                local id = ItemIDFromLink(GetTradeSkillReagentItemLink(i, j))
-                if id then table.insert(r.reagents, { id = id, qty = qty or 1 }) end
-            end
-            table.insert(recipes, r)
-        end
-    end
-    if #recipes == 0 then return end -- list still loading or filtered empty
-    Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time() }
-    print(string.format("|cff33ff99CraftAdvisor|r scanned %s: %d recipes", prof, #recipes))
-end
-
-local function ScanCraft()
-    if not GetNumCrafts then return end
-    local prof, rank, maxRank
-    if GetCraftDisplaySkillLine then prof, rank, maxRank = GetCraftDisplaySkillLine() end
-    if not prof or prof == "" then return end
-    local recipes = {}
-    for i = 1, GetNumCrafts() do
-        local name, _, kind = GetCraftInfo(i)
-        if name and kind ~= "header" then
-            local r = {
-                name = name,
-                difficulty = kind,
-                output = GetCraftItemLink and ItemIDFromLink(GetCraftItemLink(i)) or nil, -- enchants usually have no item
-                minMade = 1, maxMade = 1,
-                reagents = {},
-            }
-            for j = 1, GetCraftNumReagents(i) do
-                local _, _, qty = GetCraftReagentInfo(i, j)
-                local id = ItemIDFromLink(GetCraftReagentItemLink(i, j))
-                if id then table.insert(r.reagents, { id = id, qty = qty or 1 }) end
-            end
-            table.insert(recipes, r)
-        end
-    end
-    if #recipes == 0 then return end
-    Char().professions[prof] = { rank = rank, maxRank = maxRank, recipes = recipes, scanned = time(), isCraft = true }
 end
 
 ---------------------------------------------------------------------------
@@ -189,14 +123,4 @@ function ns.UpdateAll()
     end
     print("|cff33ff99CraftAdvisor|r updating " .. #queue .. " profession(s)...")
     Next()
-end
-
----------------------------------------------------------------------------
--- Events
----------------------------------------------------------------------------
-for _, e in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED" }) do
-    ns.On(e, function() ns.Soon(ScanTradeSkill) end)
-end
-for _, e in ipairs({ "CRAFT_SHOW", "CRAFT_UPDATE" }) do
-    ns.On(e, function() ns.Soon(ScanCraft) end)
 end

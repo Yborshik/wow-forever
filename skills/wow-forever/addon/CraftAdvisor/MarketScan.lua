@@ -1,7 +1,7 @@
 -- CraftAdvisor: market scan, our own reading of the whole auction house.
 -- Forever uses the modern AH: C_AuctionHouse.ReplicateItems() returns every
 -- listing at once (server limit: once per 15 min). We read the replicate list
--- whenever it arrives - from our /ca scan or from Auctionator's full scan.
+-- only after our own request ("Scan market" button / /ca scan), never on its own.
 -- Per item we store depth (listings, quantity, sellers count) and price
 -- points; seller names are stored only with the "Save seller names" setting.
 -- The addon keeps only the last few scans (market.latest + market.older);
@@ -107,7 +107,7 @@ local function FinishMarket(acc, numListings, startedAt)
 end
 
 -- REPLICATE_ITEM_LIST_UPDATE fires many times for one full scan (again each time the client loads
--- info for more items), so read the list only once per ReplicateItems() request - ours or Auctionator's
+-- info for more items), so read the list only once per ReplicateItems() request of ours
 -- (hooked below), like Auctionator does. Otherwise the same 400k listings are re-read in a loop.
 local replicatePending = false
 -- who asked for the full scan: other addons stamp their request time just before calling ReplicateItems
@@ -121,12 +121,11 @@ end
 local function HookReplicate()
     if C_AuctionHouse and C_AuctionHouse.ReplicateItems then
         hooksecurefunc(C_AuctionHouse, "ReplicateItems", function()
+            -- read only full scans asked for by our "Scan market" button / /ca scan; ones other addons
+            -- start by themselves (Auctionator, Blackthornes "Auto Scan" on every AH visit) are ignored
+            if not ns.scanRequested then return end
             replicatePending = true
-            local now = time()
-            if ns.scanRequested then ns.replicateBy = "CraftAdvisor"
-            elseif now - AuctionatorReplicateTime() <= 2 then ns.replicateBy = "Auctionator"
-            elseif now - BlackthornesReplicateTime() <= 2 then ns.replicateBy = "Blackthornes"
-            else ns.replicateBy = "another addon" end
+            ns.replicateBy = "CraftAdvisor"
         end)
     end
 end
@@ -229,6 +228,6 @@ ns.On("PLAYER_LOGIN", function() pcall(HookReplicate) end)
 ns.On("AUCTION_HOUSE_SHOW", function() ns.ahOpen = true end)
 ns.On("AUCTION_HOUSE_CLOSED", function() ns.ahOpen = false end)
 ns.On("REPLICATE_ITEM_LIST_UPDATE", function()
-    -- our scan or Auctionator's full scan; read once, shortly after the first event (see ReadReplicate)
+    -- our requested scan only; read once, shortly after the first event (see ReadReplicate)
     if replicatePending and not ns.marketBusy then C_Timer.After(0.5, ReadReplicate) end
 end)

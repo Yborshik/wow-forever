@@ -7,7 +7,7 @@ Details behind `docs\trade.md`. **Don't read this for a normal "що крафт�
 1. **Auctionator** does the in-game auction house scans. Its own DB (`SavedVariables\Auctionator.lua`, `AUCTIONATOR_PRICE_DATABASE`) is **binary-serialized**, so don't try to parse it.
 2. **CraftAdvisor** is our addon (source in `addon\CraftAdvisor\` in this skill, deployed to `<wowPath>\Interface\AddOns\`). It gets prices through `Auctionator.API.v1` in-game and writes everything readable to
    `<wowPath>\WTF\Account\<account>\SavedVariables\CraftAdvisor.lua`. `analyze.ps1` finds that file by itself.
-3. "Scan professions" (`/ca update`) opens, scans and closes every profession window through `C_TradeSkillUI.OpenTradeSkill`, then shows a Reload popup that writes the data to disk.
+3. "Scan professions" (`/ca update`) opens, scans and closes every profession window through `C_TradeSkillUI.OpenTradeSkill`, then shows a Reload popup that writes the data to disk. Recipes are scanned only this way (since 1.5.2 opening a profession window by hand does not scan it).
    - `/ca` shows status, `/ca top [N]` shows a quick in-game profit list, and `/ca save` saves and reloads without scanning.
    - Gotcha: `/ca save` writes the data *before* the reload, so after editing the addon files the user must `/reload` first, or the old code writes the file.
    - The bank and the AH can't be opened from an addon (they need the NPC), and AH scanning must stay manual (no automation).
@@ -56,7 +56,7 @@ All money values are in copper (1g = 10000c). `ah` is Auctionator's latest price
 
 ## In-game market scan (Forever has the modern AH)
 - `C_AuctionHouse.ReplicateItems()` returns **every listing at once**. The server allows it once per 15 min.
-- CraftAdvisor reads the replicate list on `REPLICATE_ITEM_LIST_UPDATE`, so it gets data from its own `/ca scan` (run at an open AH) and from **Auctionator's Full Scan, but only in Auctionator's replicate mode** (Auctionator options → Advanced → "Use alternate slower scan mode", setting `replicate_scan_3`, default off). Auctionator's default Full Scan is a browse query (min price + qty per item) that CraftAdvisor does not see. Any other addon's `ReplicateItems()` is read too (e.g. **Blackthornes Tradeskills "Auto Scan"** runs one on every AH visit); `market.latest.by` = CraftAdvisor | Auctionator | Blackthornes | another addon. The 15-min limit is per player, so such a scan also starts the "Scan market" cooldown. The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
+- `C_AuctionHouse.ReplicateItems()` scans are read **only when the user presses "Scan market"** (`/ca scan`, at an open AH); since 1.5.2 full scans other addons start by themselves (Auctionator replicate mode, **Blackthornes Tradeskills "Auto Scan"** on every AH visit) are ignored. They still use up the per-player 15-min limit, so the "Scan market" cooldown counts them. `market.latest.by` is always CraftAdvisor in new scans (older ones may say Auctionator / Blackthornes / another addon). The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
 - Prefer `market.latest` over `items[].ah`: it has depth (q, n, s) and median, so outliers can be spotted. `items[].ah` is just Auctionator's last minimum.
 - One scan of the whole AH (~7000 items) is ~1.7 MB in `CraftAdvisor.lua` (~2x with seller names). So the addon keeps only `scansToKeep` scans (`latest` + `older`, the buffer covers scans made without a Reload in between), and the scripts archive them.
 

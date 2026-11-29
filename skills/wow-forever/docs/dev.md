@@ -58,7 +58,8 @@ Module rules:
 - Gotcha: `/ca save` writes data *before* the reload, so after updating the addon files the user must `/reload` first, or the old code writes the file.
 - Addon settings live in `CraftAdvisorDB.settings` and are changed in the CraftAdvisor window (minimap icon / `/ca`). A new setting: add it to `DEFAULTS` in `Core.lua`, a control in `CreateWindow` (`UI.lua`), and document it in reference.md. Scripts only read settings; the game overwrites the file on every save.
 - All addon actions live in the CraftAdvisor window (minimap icon / `/ca`); there are no buttons on the AH frame (removed in 1.3.4 at the user's request).
-- `REPLICATE_ITEM_LIST_UPDATE` fires many times per full scan (each time more item info loads): read the replicate list once per `ReplicateItems()` call (hooked, so Auctionator's scans count too), never on every event.
+- `REPLICATE_ITEM_LIST_UPDATE` fires many times per full scan (each time more item info loads): read the replicate list once per our own `ReplicateItems()` call (hooked; other addons' calls are ignored), never on every event.
+- No automatic scans on opening windows (profession, AH): recipes and the market are scanned only by the window buttons / `/ca` commands (user request). Passive reads (bags, bank, mail, location) are fine.
 - No Lua interpreter is installed here: after an addon change ask the user to check for Lua errors in game (restart the client when the `.toc` file list changed).
 
 ## Editing the scripts

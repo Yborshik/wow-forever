@@ -61,9 +61,8 @@ end
 
 local SCAN_TIP = function()
     return "Full snapshot of the auction house for Claude's analysis (depth, prices, sellers).\n" ..
-        "Server allows one per 15 min. Auctionator's Full Scan is captured too, but only in its replicate mode\n" ..
-        "(Auctionator options > Advanced > 'Use alternate slower scan mode').\n" ..
-        "Other addons' full scans (e.g. Blackthornes 'Auto Scan' on every AH visit) are read too and use the same 15-min limit.\n" ..
+        "Runs only when you press this button. Server allows one per 15 min;\n" ..
+        "other addons' full scans (Auctionator, Blackthornes 'Auto Scan') are not read but use up the same 15-min limit.\n" ..
         "Seller names: " .. (TrackSellers() and "saved" or "not saved") .. " (CraftAdvisor window: minimap icon or /ca).\n" ..
         "Keep the AH open until it finishes, then press Reload."
 end
