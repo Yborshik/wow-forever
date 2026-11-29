@@ -15,6 +15,8 @@ Read **`%USERPROFILE%\wow-forever-ah\profile.md`** for the game folder, account,
 
 Addon version: `analyze.ps1` checks it by itself and prints an `ADDON ACTION:` line at the top when something is off (skill vs installed in game vs last loaded by the game). Do what that line says. Reinstalling with `setup.ps1 -AddonOnly -NonInteractive` is safe to run yourself; then tell the user to `/reload`. Run `scripts\setup\check-addon.ps1` directly only when you don't run `analyze.ps1` (e.g. after editing the addon).
 
+Something looks off (old prices, missing data, "is everything set up?"): run `scripts\query\status.ps1`. It changes nothing, makes no network calls and prints one `OK` / `ACTION: what to do` line per part (settings, game, addons, AH snapshot age, history, watcher, scan age per character).
+
 ## Sub-skills (`docs\`): read only the one you need
 
 | File | Read it when |
@@ -34,7 +36,8 @@ scripts\setup\                setup.ps1, find-house.ps1, check-addon.ps1, settin
 scripts\collector\            fetch-ah.ps1 (one AH download), diff-ah.ps1 (sales estimate), ah-watch.ps1 (hourly loop),
                               archive-scans.ps1 (in-game market scans -> files),
                               cloud-sync.ps1 / cloud-publish.ps1 / cloud-ci.ps1 (dataSource = cloud, see reference.md)
-scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit); their modules in query\ah\ and query\analyze\
+scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit), status.ps1 (read-only health check);
+                              modules of the first two in query\ah\ and query\analyze\
 scripts\lib\                  common.ps1 (helpers every script dot-sources), lua.ps1 (SavedVariables parser)
 docs\                         sub-skills
 ..\..\README.md               human guide (Ukrainian), at the repo/plugin root

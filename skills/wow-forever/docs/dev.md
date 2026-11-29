@@ -21,7 +21,8 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 | `ah-watch.cmd` → `scripts\collector\ah-watch.ps1` | console app that runs `fetch-ah` every hour (and `archive-scans`) |
 | `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`); only params + dispatch, the code is in `query\ah\` (see "Editing the scripts") |
 | `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`); only params + dispatch, the code is in `query\analyze\` |
-| `scripts\lib\lua.ps1` | `Read-LuaSavedVar` (SavedVariables parser, compiled C#), dot-sourced by `common.ps1` |
+| `scripts\query\status.ps1` | read-only health check: one `OK` / `ACTION:` line per part (no network, no writes). A new requirement or data file gets a line here |
+| `scripts\lib\lua.ps1` | compiled C# (one `Add-Type`), dot-sourced by `common.ps1`: `Read-LuaSavedVar` (SavedVariables parser) and `[WfCsv]::Rows(path, ids, from, to, times)`, the reader for the `time,item,...` history CSVs. Read those files with it, not with a PowerShell line loop (seconds per file once a week of history exists) |
 | `README.md` | human-readable guide (Ukrainian), for sharing |
 
 Cross-script calls use paths relative to `$PSScriptRoot` (e.g. `..\query\ah.ps1`). Keep them in sync if files move.
@@ -73,16 +74,19 @@ Module rules:
 | `query\analyze\sellers.ps1` / `mysales.ps1` / `market.ps1` | `-Sellers`/`-Seller`, `-MySales`/`-Journal`, `-Market` (need only `data.ps1`) |
 | `query\analyze\costs.ps1` | owned items, `Ladder`, `FillUnit`, `BuyCost`, `MakeCost`/`UnitCost` (make-vs-buy), `SellInfo`, `VendSell`, `CraftCost`, `CraftsUntil`, `Made` |
 | `query\analyze\skillup.ps1` | Mastercraft catalog load (`$mc`, `$mcWant`), skill-up route: `SkillOptions`, `SeqRoute`, `PlanRoute`, `RouteSegments`. Loaded before `history.ps1` |
-| `query\analyze\history.ps1` | 3-hour trend (`Trend`), estimated sales (`$salesBy`, `SoldTxt`, `SoldAvg`, `SalesFlags`), `LowTxt` |
-| `query\analyze\plan.ps1` / `learn.ps1` / `report.ps1` | `-Plan`, `-Learn`, the default report (profit table, skill-up, TIP, make vs buy) |
+| `query\analyze\history.ps1` | 3-hour trend (`Trend`), estimated sales (`$salesBy`, `SoldTxt`, `SoldAvg`, `SalesFlags`), `RealSell` (expected price = min(AH min, avg sold): every profit in every mode goes through it), `OutputFlags` (market flags shared by the report and `-Plan`), `LowTxt` |
+| `query\analyze\plan.ps1` / `learn.ps1` / `inventory.ps1` / `report.ps1` | `-Plan`, `-Learn`, `-Inventory`, the default report (profit table, skill-up, WORTH LEARNING, TIP, make vs buy) |
 | `query\ah\common.ps1` | data paths, `Get-Latest`, `Get-Index`, `Name`, `Resolve-Item`, `Get-HourlyRows`, `Get-SnapshotAt` |
 | `query\ah\index.ps1` | `Update-Index` (items.json) |
 | `query\ah\<command>.ps1` | one file per command (`find`, `price`, `history`, `lots`, `sales`, `movers`, `deals`, `top`): `ah.ps1 <command>` runs `query\ah\<command>.ps1`; a new command = a new file + a line in the `ah.ps1` header |
 
+- Dot-sourced modules share **one scope**: a variable set at the top level of a module (also inside `ForEach-Object { }`) overwrites the same name everywhere. Don't reuse the names of shared state for temporaries: `$mc` (Mastercraft catalog), `$db`, `$items`, `$mItems`, `$owned`, `$makers`, `$want`, `$salesBy`, `$salesCov`, `$wfCfg`, `$rows`. Functions have their own scope, so prefer a function for anything longer than a few lines.
+- `SkillOptions` returns every catalog recipe the character doesn't know, including ones that are already grey (`grey = $true`): the route ignores those, WORTH LEARNING uses them.
+- `Read-ItemIndex` (`common.ps1`) is the fast read-only loader of `items.json`; `ah.ps1 index` keeps its own loader because it rewrites the file.
 - Keep `.ps1` files **ASCII-only**, because PowerShell 5.1 reads BOM-less UTF-8 as ANSI, so Cyrillic turns into mojibake.
 - PowerShell variables are case-insensitive: a parameter `$A` and a variable `$a` are the same variable. Also, `@(@('a','b'))` flattens to `@('a','b')`; use `,@('a','b')` for a one-element array of pairs.
 - Read settings with `Get-WfSettings` (default `%USERPROFILE%\wow-forever-ah\settings.json`); never hard-code user paths, because the skill is shared. A new setting goes into `settings.template.json` with its default, and existing users get it automatically.
 - Don't copy helpers between scripts: put them in `scripts\lib\common.ps1`. Use `$AhKeep` instead of a literal `0.95`.
 - Use the `Out-Rows` helper instead of `Format-Table`, which silently drops columns in narrow hosts.
-- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 15 s; temp fixtures only, no network, no real data). They cover the sales classification in `diff-ah.ps1` (incl. `-Rebuild`), the craft pricing and `-Plan` in `analyze.ps1`, and `common.ps1`. Add a case when you change those rules.
+- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 15 s; temp fixtures only, no network, no real data). They cover the sales classification in `diff-ah.ps1` (incl. `-Rebuild`), the craft pricing, expected price, WORTH LEARNING, `-Plan`, `-Learn` and `-Inventory` in `analyze.ps1`, `status.ps1`, and `common.ps1` (incl. the Lua and CSV readers). Add a case when you change those rules.
 - Scripts that agents run must never prompt (see `setup.ps1` for the `-NonInteractive` pattern).

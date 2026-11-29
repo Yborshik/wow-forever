@@ -27,7 +27,8 @@ foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { continue }
         if ($rp.added) {
             "  RECIPES TO GET (each one saves this much on the route, its price included):"
             $rp.added | ForEach-Object { [pscustomobject][ordered]@{ recipe = $_.o.name; learn = $_.o.s; get = $_.o.how; saves = $_.txt; note = $_.o.note } } | Out-Rows }
-        $learnable = @($rp.all | Where-Object { -not $_.known -and $_.s -lt $to } | Sort-Object { $_.s }, { $_.name })
+        if ($Brief) { "  (-Brief: the list of every learnable recipe is left out)"; continue }
+        $learnable = @($rp.all | Where-Object { -not $_.known -and -not $_.grey -and $_.s -lt $to } | Sort-Object { $_.s }, { $_.name })
         $okL = @($learnable | Where-Object { $_.ok }); $noL = @($learnable | Where-Object { -not $_.ok })
         "  RECIPES YOU CAN STILL LEARN before $to, obtainable now ($($okL.Count)):"
         $okL | ForEach-Object { [pscustomobject][ordered]@{ recipe = $_.name; learn = $_.s; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost

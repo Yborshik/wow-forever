@@ -56,7 +56,7 @@ function SkillOptions($ck, $pk) {   # every way to gain points in one profession
     $cat = if ($mc) { $mc.recipes[$pk] } else { $null }
     if ($cat) { foreach ($e in $cat.Values) {
         if ($known[$e['name']] -or $e['s'] -gt $maxR -or $e['t'] -eq 'start' -or -not $e['i']) { continue }
-        $c = $mc.skillup[[long]$e['i']]; if (-not $c -or ($c[3] -gt 0 -and $c[3] -le $rank)) { continue }
+        $c = $mc.skillup[[long]$e['i']]; $grey = (-not $c -or ($c[3] -gt 0 -and $c[3] -le $rank))   # gives no skill points any more: kept only for WORTH LEARNING
         $w = [string]$e['w']; $notes = @()
         if ($w -match "needs [^,]*\b$([regex]::Escape($pk))") { continue }   # specialization recipe
         # ways to get it: pattern on the AH, vendor (own faction, no reputation needed), trainer
@@ -78,7 +78,7 @@ function SkillOptions($ck, $pk) {   # every way to gain points in one profession
         if ($null -eq $acq) { $how = "$($e['t']): not on the AH" }
         $r = @{ name = $e['name']; output = $e['o']; minMade = $(if ($e['n']) { $e['n'] } else { 1 }); maxMade = $(if ($e['n']) { $e['n'] } else { 1 }); reagents = @{} }
         $k = 0; foreach ($x in ([string]$e['r'] -split ',')) { $f = $x -split ':'; if ($f.Count -eq 2) { $k++; $r.reagents[$k] = @{ id = [int]$f[0]; qty = [int]$f[1] } } }
-        $o = SkillOption $r $c @{ s = [int]$e['s']; known = $false; acq = $acq; how = $how; t = $e['t']; w = $w }
+        $o = SkillOption $r $c @{ s = [int]$e['s']; known = $false; grey = $grey; acq = $acq; how = $how; t = $e['t']; w = $w }
         if ($null -eq $o.net) { $notes += 'reagent without price' }
         $o.note = $notes -join ', '; $o.ok = ($null -ne $acq -and $null -ne $o.net)
         $opts.Add($o) } }
@@ -98,7 +98,7 @@ function PlanRoute($ck, $pk, [int]$to) {   # greedy: add the recipe to learn tha
     $all = SkillOptions $ck $pk; $usable = New-Object System.Collections.Generic.List[object]
     foreach ($o in $all) { $chs = New-Object double[] $n; $any = $false
         for ($i = 0; $i -lt $n; $i++) { $L = $rank + $i
-            if ($o.ok -and $L -ge $o.s) { $chs[$i] = Get-SkillChance $o.c $L; if ($chs[$i] -ge $minChance) { $any = $true } } }
+            if ($o.ok -and -not $o.grey -and $L -ge $o.s) { $chs[$i] = Get-SkillChance $o.c $L; if ($chs[$i] -ge $minChance) { $any = $true } } }
         $o.ch = $chs; if ($any) { $usable.Add($o) } }
     $set = New-Object System.Collections.Generic.List[object]; foreach ($o in $usable) { if ($o.known) { $set.Add($o) } }
     $cand = @($usable | Where-Object { -not $_.known -and $_.s -lt $to }); $added = New-Object System.Collections.Generic.List[object]

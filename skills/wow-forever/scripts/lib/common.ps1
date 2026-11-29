@@ -145,6 +145,20 @@ function Read-GzipFile([string]$Path) {
     try { $sr.ReadToEnd() } finally { $sr.Dispose() }
 }
 
+# items.json (static item index, ~2 MB) for reading: id -> entry with .n, .sell, .c, ... ; empty when there is none.
+# JavaScriptSerializer is ~4x faster here than ConvertFrom-Json. Read-only use (ah.ps1 index keeps its own loader).
+function Read-ItemIndex([string]$DataDir) {
+    $p = if ($DataDir) { Join-Path $DataDir 'items.json' } else { $null }
+    if (-not $p -or -not (Test-Path $p)) { return @{} }
+    try {
+        Add-Type -AssemblyName System.Web.Extensions
+        $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = [int]::MaxValue
+        $d = $js.DeserializeObject([IO.File]::ReadAllText($p))
+        if ($d -is [Collections.IDictionary]) { return $d }
+    } catch { }
+    @{}
+}
+
 # Mastercraft recipe catalog (Interface\AddOns\Mastercraft, generated from Wowhead Forever; see reference.md):
 #   .recipes[profession][name] = @{ name; s = skill to learn; t = source type; w = where; d = details; i = spell id;
 #                                   p = recipe item; q = alt recipe items (ids; the file has "item:skill"); o = output; n = made; r = reagents "id:qty,..." }
@@ -203,7 +217,7 @@ function Out-Rows {
         $cols = @($list[0].PSObject.Properties | ForEach-Object { $_.Name })
         $w = @{}; foreach ($c in $cols) { $w[$c] = $c.Length }
         foreach ($r in $list) { foreach ($c in $cols) { $l = ([string]$r.$c).Length; if ($l -gt $w[$c]) { $w[$c] = $l } } }
-        '  ' + (($cols | ForEach-Object { $_.PadRight($w[$_]) }) -join '  ')
+        ('  ' + (($cols | ForEach-Object { $_.PadRight($w[$_]) }) -join '  ')).TrimEnd()
         foreach ($r in $list) { '  ' + (($cols | ForEach-Object { ([string]$r.$_).PadRight($w[$_]) }) -join '  ').TrimEnd() }
     }
 }

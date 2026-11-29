@@ -8,18 +8,12 @@ if ($histT) {
     foreach ($c in $db['chars'].Values) { foreach ($p in $c['professions'].Values) { foreach ($r in $p['recipes'].Values) {
         if ($r['output']) { $want[[string][int]$r['output']] = $true }
         foreach ($rg in $r['reagents'].Values) { $want[[string][int]$rg['id']] = $true } } } }
+    foreach ($k in $owned.Keys) { $want[[string]$k] = $true }   # -Inventory: sales of what is in the bags
     $from = $histT - 4 * 3600; $upTo = $histT - 600
     $files = Get-ChildItem (Join-Path $ahData 'history\hourly') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 2
-    foreach ($f in $files) { $prevTs = ''; $inWin = $false
-        foreach ($line in [IO.File]::ReadLines($f.FullName)) {
-            $c1 = $line.IndexOf(','); if ($c1 -lt 1 -or $line[0] -eq 't') { continue }
-            $ts = $line.Substring(0, $c1)
-            if ($ts -ne $prevTs) { $prevTs = $ts; $curT = [long]$ts; $inWin = $curT -ge $from -and $curT -le $upTo; if ($inWin) { $snapTs[$curT] = $true } }
-            if (-not $inWin) { continue }
-            $c2 = $line.IndexOf(',', $c1 + 1); $id = $line.Substring($c1 + 1, $c2 - $c1 - 1)
-            if (-not $want.ContainsKey($id)) { continue }
-            $v = $line.Split(','); if (-not $series[$id]) { $series[$id] = @{} }
-            $series[$id][$curT] = [double[]]@([double]$v[2], [double]$v[5]) } }
+    foreach ($f in $files) { foreach ($v in [WfCsv]::Rows($f.FullName, $want, $from, $upTo, $snapTs)) {
+        $id = $v[1]; if (-not $series[$id]) { $series[$id] = @{} }
+        $series[$id][[long]$v[0]] = [double[]]@([double]$v[2], [double]$v[5]) } }
     foreach ($h in 3, 2, 1) { $hT = $histT - 3600 * $h; $best = $null; $bd = 1500
         foreach ($t in $snapTs.Keys) { $d = [Math]::Abs($t - $hT); if ($d -le $bd) { $bd = $d; $best = $t } }
         if ($best) { $sAt[$h] = $best } }
@@ -47,13 +41,7 @@ $salesBy = @{}; $salesCov = @{}; foreach ($w in $salesWins.Keys) { $salesBy[$w] 
 if ($histT) {
     $from7d = $histT - 168 * 3600 + 600; $salesTo = $histT + 600; $recs = New-Object System.Collections.Generic.List[object]; $snapT = @{}
     foreach ($f in (Get-ChildItem (Join-Path $ahData 'history\sales') -Filter *.csv -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 9)) {
-        foreach ($line in [IO.File]::ReadLines($f.FullName)) {
-            $c1 = $line.IndexOf(','); if ($c1 -lt 1 -or $line[0] -eq 't') { continue }
-            $t = [long]$line.Substring(0, $c1); if ($t -lt $from7d -or $t -gt $salesTo) { continue }
-            $snapT[$t] = 1
-            $c2 = $line.IndexOf(',', $c1 + 1); $id = $line.Substring($c1 + 1, $c2 - $c1 - 1)
-            if (-not $want.ContainsKey($id)) { continue }
-            $v = $line.Split(','); $recs.Add(@($t, $id, [double]$v[3], [double]$v[4])) } }
+        foreach ($v in [WfCsv]::Rows($f.FullName, $want, $from7d, $salesTo, $snapT)) { $recs.Add(@([long]$v[0], $v[1], [double]$v[3], [double]$v[4])) } }
     $times = @($snapT.Keys | Sort-Object -Descending)
     if ($times.Count) {
         $cut = @{}; foreach ($w in $salesWins.Keys) {
@@ -79,6 +67,17 @@ function SalesFlags($id, $si) {   # NO-SALES: listed but nothing sold for 6+ h; 
     $a = $sales24[[string]$id]; $f = @()
     if ((-not $a -or $a[0] -le 0) -and $salesHours -ge 6 -and $si.n -ge 3) { $f += 'NO-SALES' }
     if ($a -and $a[0] -ge 2 -and $si.price -gt 1.25 * ($a[1] / $a[0])) { $f += "ASK>SOLD($(Fmt ($a[1] / $a[0])))" }
+    $f }
+function RealSell($id, $si) {   # unit price to expect: min(AH min, avg really sold); one sold unit is not enough to lower it
+    if (-not $si) { return $null }; $p = $si.price
+    foreach ($w in '24h', '7d') { $a = $salesBy[$w][[string]$id]; if ($a -and $a[0] -gt 0) { if ($a[0] -ge 2 -and $a[1] / $a[0] -lt $p) { $p = $a[1] / $a[0] }; break } }
+    $p }
+function OutputFlags($oid, $si, $tr) {   # flags about the market of a crafted item (report and -Plan)
+    $f = @()
+    if ($si -and $si.med -and $si.price -lt 0.7 * $si.med) { $f += 'min<<median' }
+    if ($si -and $si.n -eq 1) { $f += '1-listing' }
+    if ($tr -and $tr.flood -and $si -and $si.src -eq 'API') { $f += 'FLOOD' }
+    if ($oid) { $f += @(SalesFlags $oid $si) }
     $f }
 function LowTxt($id, $need) {   # AH reagent that is scarce: < 10x the need listed, or < 100x and qty fell >= 40% from the 3h max
     $m = $mItems[[string]$id]; if (-not $m) { return $null }

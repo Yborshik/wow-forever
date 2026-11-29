@@ -1,4 +1,5 @@
-# lua.ps1 - Read-LuaSavedVar: SavedVariables parser. Dot-sourced by common.ps1. ASCII only.
+# lua.ps1 - compiled C# helpers: Read-LuaSavedVar (SavedVariables parser) and [WfCsv]::Rows (history CSV reader).
+# Dot-sourced by common.ps1. ASCII only. Both classes are in one Add-Type, so the compiler starts once per process.
 
 # ---------- Lua SavedVariables parser (compiled C#; ~100x faster than a char-by-char PowerShell loop) ----------
 # Tables become case-insensitive OrderedDictionary (like [ordered]@{}) with string keys; array parts get
@@ -75,6 +76,30 @@ public static class WfLua {
                 t[arr.ToString(CultureInfo.InvariantCulture)] = Val(s, ref i); arr++;
             }
         }
+    }
+}
+// Fast reader for the history CSVs ("time,item,..." lines grouped by snapshot time): a PowerShell loop over
+// these files costs seconds. Returns the split rows whose time is within [from, to] and whose item is a key
+// of ids (null = every item); every snapshot time in range is added to times (may be null) as a long key.
+public static class WfCsv {
+    public static System.Collections.Generic.List<string[]> Rows(string path, System.Collections.IDictionary ids, long from, long to, System.Collections.IDictionary times) {
+        var res = new System.Collections.Generic.List<string[]>();
+        string prev = null; bool inWin = false;
+        foreach (var line in System.IO.File.ReadLines(path)) {
+            int c1 = line.IndexOf(',');
+            if (c1 < 1 || line[0] < '0' || line[0] > '9') continue;
+            if (prev == null || string.CompareOrdinal(line, 0, prev, 0, c1 + 1) != 0) {
+                prev = line.Substring(0, c1 + 1);
+                long t = long.Parse(line.Substring(0, c1), CultureInfo.InvariantCulture);
+                inWin = t >= from && t <= to;
+                if (inWin && times != null) times[t] = true;
+            }
+            if (!inWin) continue;
+            int c2 = line.IndexOf(',', c1 + 1); if (c2 < 0) continue;
+            if (ids != null && !ids.Contains(line.Substring(c1 + 1, c2 - c1 - 1))) continue;
+            res.Add(line.Split(','));
+        }
+        return res;
     }
 }
 '@

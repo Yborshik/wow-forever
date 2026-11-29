@@ -194,7 +194,7 @@ CraftAdvisorDB = {
     CheckMatch 'plan: partial recipe name resolves'    $out '(?m)^\s+Test Widget\s+Tester\s+2\s'
     CheckMatch 'plan: owned ore is used, flux from vendor' $out 'BUY AT VENDOR: Test Flux x2 \(60c\)'
     CheckMatch 'plan: cash is only what must be bought'   $out 'Cash to spend:\s+60c'
-    CheckMatch 'plan: revenue after the cut'              $out 'Revenue \(AH min, -5%\):\s+19s00c'
+    CheckMatch 'plan: revenue after the cut'              $out 'Revenue \(expected, -5%\):\s+19s00c'
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Plan', 'Nope:1')
     CheckMatch 'plan: unknown recipe is one ERROR line' $out "ERROR: 'Nope': no such recipe"
 
@@ -232,6 +232,37 @@ ns.SKILLUP = {
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
     CheckMatch 'skill-up: chance and colour changes from the catalog' $out '(?m)^\s+Test Widget\s+optimal\s+100%\s.*yellow@15 green@20 grey@25'
     CheckMatch 'skill-up: TIP names the recipe to get' $out 'TIP: get Test Gadget \(learn at 12; vendor 5s00c: Vic, Orgrimmar\)'
+
+    # ------------------------------------------------------------------ expected price, WORTH LEARNING, -Inventory
+    Write-Host 'analyze.ps1 (expected price, WORTH LEARNING, -Inventory)'
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Inventory')
+    # 4 ore in the bags, AH min 1s, nothing known about sales: 4 x 1s x 0.95
+    CheckMatch 'inventory: value after the cut, reagent of an own recipe marked' $out '(?m)^\s+Test Ore\s+4\s+1s00c\s+-\s+3s80c\s+AH\b.*reagent'
+    # Widget is listed at 10s but 4 units really sold at 5s on average: profit = 500 x 0.95 - 330
+    Add-Content $csv "$($now - 1800),2001,$($now - 5400),4,2000,0,0,0,0,0" -Encoding ASCII
+    # Gizmo: a trainer recipe learnable at 5 (the character has 10) that is already grey - useless for skill, but it earns
+    (Get-Content (Join-Path $mcDir 'RecipeData.lua') -Raw).Replace('["Test Spec"]', '["Test Gizmo"] = { s = 5, t = "trainer", w = "Trainer", i = 503, o = 2001, r = "1002:1" },' + "`n" + '        ["Test Spec"]') |
+        Set-Content (Join-Path $mcDir 'RecipeData.lua') -Encoding ASCII
+    (Get-Content (Join-Path $mcDir 'SkillUpData.lua') -Raw).Replace('[502]', "[503] = { 5, 6, 7, 8 },`n    [502]") | Set-Content (Join-Path $mcDir 'SkillUpData.lua') -Encoding ASCII
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
+    $row = @($out | Where-Object { $_ -match '^\s+Test Widget\s+optimal\s+3s30c' })[0]
+    CheckMatch 'profit uses what buyers really paid, the asking price stays in sell' $row '\s3s30c\s+10s00c\s+1s45c\s+44\s'
+    CheckMatch 'the gap is flagged' $row 'ASK>SOLD\(5s00c\)'
+    CheckMatch 'worth learning: a grey recipe that earns, compared with the known ones' $out '(?m)^\s+Test Gizmo\s+trainer \(fee not known\)\s+30c\s+4s45c\s.*BEATS every known recipe'
+    Check 'legend is printed by default' (@($out | Where-Object { $_ -like 'Columns: cost*' }).Count) 1
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
+    Check '-NoLegend hides it' (@($out | Where-Object { $_ -like 'Columns: cost*' }).Count) 0
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn', '-Target', '30', '-Brief')
+    CheckMatch 'learn -Brief keeps the route' $out '(?s)ROUTE:.*Test Gadget'
+    Check 'learn -Brief drops the long list' (@($out | Where-Object { $_ -like '*RECIPES YOU CAN STILL LEARN*' }).Count) 0
+
+    Write-Host 'common.ps1 (history CSV reader)'
+    $cf = Join-Path $tmp 'rows.csv'
+    "time,item,v`n100,1,a`n100,2,b`n200,1,c`n200,3,d`n300,1,e" | Set-Content $cf -Encoding ASCII
+    $ts = @{}; $rr = [WfCsv]::Rows($cf, @{ '1' = $true }, 100, 200, $ts)
+    Check 'csv: rows of the wanted items inside the time window' (($rr | ForEach-Object { $_ -join ',' }) -join ' ') '100,1,a 200,1,c'
+    Check 'csv: every snapshot time in the window is reported' ((@($ts.Keys) | Sort-Object) -join ',') '100,200'
+    Check 'csv: no item filter = all rows' ([WfCsv]::Rows($cf, $null, 200, 200, $null)).Count 2
 
     # ------------------------------------------------------------------ archive-scans.ps1
     Write-Host 'archive-scans.ps1 (in-game market scans -> files)'
@@ -274,6 +305,13 @@ ns.SKILLUP = {
     CheckMatch 'live: newer live entry replaces the snapshot' $out '(?s)\(1001\)\s+source: live refresh[^\n]*\s+listings 1  qty 4  sellers 1  min 95c'
     CheckMatch 'live: older live entry is ignored' $out '(?s)\(1002\)\s+listings 1  qty 10'
     CheckMatch 'live: not listed now removes the snapshot price' $out '(?s)\(2001\)\s+source: live refresh[^\n]*\s+not on the AH'
+
+    # ------------------------------------------------------------------ status.ps1
+    Write-Host 'status.ps1 (read-only health check)'
+    $out = Run 'query\status.ps1' @('-Settings', $settings)
+    CheckMatch 'status: settings and a fresh snapshot are OK' $out '(?s)settings:\s+OK.*AH snapshot:\s+OK'
+    CheckMatch 'status: an addon that is not installed is an ACTION' $out 'CraftAdvisor:\s+ACTION: CraftAdvisor is not installed'
+    CheckMatch 'status: reads the game data file' $out 'market scan:\s+\d+ (min|h) ago'
 }
 finally { Write-Host "TMP=$tmp"; if (-not $env:WF_KEEP) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 

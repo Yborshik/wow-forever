@@ -12,9 +12,12 @@
 #   -Journal [-Days N] [-Top N]: the same events one by one, newest first (incl. gold/items taken from mail).
 #   -Learn [-Char Name] [-Prof text] [-Target N]: levelling route to skill N (default the profession's max) with known recipes
 #      plus recipes still to learn (trainer, vendor, patterns on the AH), from the Mastercraft recipe catalog.
+#      -Brief: only the route and the recipes to get (without the long list of every learnable recipe).
+#   -NoLegend: the default report without the column/flag legend (for repeat runs in one conversation).
+#   -Inventory [-Char Name] [-Top N]: what is in bags+bank and where it sells best (AH / vendor); reagents of own recipes are marked.
 param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string]$Seller, [int]$Top = 25, [int]$Batch = 1,
       [string[]]$Plan, [switch]$Refresh, [switch]$All, [switch]$MySales, [switch]$Journal, [int]$Days = 30,
-      [switch]$Learn, [string]$Prof, [int]$Target,
+      [switch]$Learn, [string]$Prof, [int]$Target, [switch]$Brief, [switch]$NoLegend, [switch]$Inventory,
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 $ErrorActionPreference = 'Stop'   # a failed read must stop the report, not print numbers from partial data
 #
@@ -35,4 +38,5 @@ if ($Market) { . "$mod\market.ps1"; return }
 . "$mod\history.ps1"
 if ($Plan) { . "$mod\plan.ps1"; return }
 if ($Learn) { . "$mod\learn.ps1"; return }
+if ($Inventory) { . "$mod\inventory.ps1"; return }
 . "$mod\report.ps1"

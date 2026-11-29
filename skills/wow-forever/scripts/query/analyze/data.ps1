@@ -33,9 +33,7 @@ function Get-ScanHistory([string]$kind, [string]$key) {
 
 $script:idx = $null   # items.json (static item index), loaded on first need
 function Idx($id) {
-    if ($null -eq $script:idx) { $script:idx = @{}
-        $ip = if ($ahData) { Join-Path $ahData 'items.json' } else { $null }
-        if ($ip -and (Test-Path $ip)) { try { (Get-Content $ip -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $script:idx[$_.Name] = $_.Value } } catch { } } }
+    if ($null -eq $script:idx) { $script:idx = Read-ItemIndex $ahData }
     $script:idx[[string]$id] }
 function Name($id) { $id = [string]$id
     if ($items[$id] -and $items[$id]['name']) { return $items[$id]['name'] }
@@ -90,6 +88,8 @@ switch ($mSrc) {
     'live' { "MARKET PRICES: no snapshot, only the in-game 'Refresh my items' for the items below  [src=live]" }
     default { "MARKET PRICES: none - only Auctionator minimums, no depth  [src=Auct]" }
 }
+if ($mSrc -eq 'API' -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$apiT -gt 7500) {
+    "STALE DATA: that snapshot is over 2 h old (a new one appears every hour) - run with -Refresh; if it stays old, the data source is not delivering (scripts\query\status.ps1 says why)" }
 if ($mk -and $mSrc -eq 'API') { "  (in-game market scan $(LocalT $mk['time']) is older, so not used for prices)" }
 if ($liveTs.Count) { "LIVE PRICES: in-game 'Refresh my items' $(LocalT $liveT), $(Age $liveT): $($liveTs.Count) item(s) newer than the snapshot use it ($liveNone not on the AH then)  [src=live]" }
 "FALLBACK for items missing from that snapshot: Auctionator prices from $(LocalT $db['pricesUpdated']), $(Age $db['pricesUpdated'])  [src=Auct, may be stale]"

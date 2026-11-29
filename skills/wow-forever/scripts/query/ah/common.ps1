@@ -67,12 +67,16 @@ function Get-HourlyRows([int[]]$ids, [int]$days) {
 
 # all items at one snapshot time closest to $target (unix): id -> [min,p25,med,qty,listings]
 function Get-SnapshotAt([long]$target) {
-    $files = Get-ChildItem $hourDir -Filter '*.csv' -ErrorAction SilentlyContinue | Sort-Object Name
-    $times = New-Object System.Collections.Generic.HashSet[long]
-    foreach ($f in $files) { foreach ($line in [IO.File]::ReadLines($f.FullName)) { $c = $line.IndexOf(','); if ($c -gt 0 -and $line[0] -ne 't') { [void]$times.Add([long]$line.Substring(0, $c)) } } }
+    $files = @(Get-ChildItem $hourDir -Filter '*.csv' -ErrorAction SilentlyContinue | Sort-Object Name)
+    # a day file holds the snapshots of one UTC day, so the closest one is in the files around the target day
+    $day = [DateTimeOffset]::FromUnixTimeSeconds($target).UtcDateTime.Date
+    $near = @($files | Where-Object { [Math]::Abs(([datetime]::ParseExact($_.BaseName, 'yyyy-MM-dd', $null) - $day).TotalDays) -le 1 })
+    if (-not $near.Count) { $near = $files }
+    $times = @{}
+    foreach ($f in $near) { $null = [WfCsv]::Rows($f.FullName, @{}, 0, [long]::MaxValue, $times) }   # no ids: only collects the times
     if ($times.Count -eq 0) { return $null }
-    $best = $times | Sort-Object { [Math]::Abs($_ - $target) } | Select-Object -First 1
-    $prefix = "$best,"; $res = @{}
-    foreach ($f in $files) { foreach ($line in [IO.File]::ReadLines($f.FullName)) { if ($line.StartsWith($prefix)) { $p = $line.Split(','); $res[$p[1]] = $p } } }
+    $best = [long]($times.Keys | Sort-Object { [Math]::Abs($_ - $target) } | Select-Object -First 1)
+    $res = @{}
+    foreach ($f in $near) { foreach ($p in [WfCsv]::Rows($f.FullName, $null, $best, $best, $null)) { $res[$p[1]] = $p } }
     @{ time = $best; items = $res }
 }

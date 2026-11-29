@@ -54,16 +54,13 @@ $recRows = foreach ($en in $entries) { $r = $en.e.rec; $n = $en.n; $made = Made 
     $oid = if ($r['output']) { [string][int]$r['output'] } else { $null }
     $si = if ($oid) { SellInfo $oid } else { $null }; $sell = if ($si) { $si.price } else { $null }
     $c = CraftCost $r $n; $per = if ($c) { $c.total / $n } else { $null }
-    if ($sell) { $rev += $sell * $made * $n * $AhKeep }
-    $pc = if ($sell -and $null -ne $per) { $sell * $made * $AhKeep - $per } else { $null }
+    $sellR = RealSell $oid $si   # expected price: min(AH min, avg really sold)
+    if ($sellR) { $rev += $sellR * $made * $n * $AhKeep }
+    $pc = if ($sellR -and $null -ne $per) { $sellR * $made * $AhKeep - $per } else { $null }
     $n10 = CraftsUntil $r; $tr = if ($oid) { Trend $oid } else { $null }
-    $fl = @()
-    if ($tr -and $tr.flood) { $fl += 'FLOOD' }
-    if ($si -and $si.n -eq 1) { $fl += '1-listing' }
-    if ($si -and $si.med -and $si.price -lt 0.7 * $si.med) { $fl += 'min<<median' }
+    $fl = @(OutputFlags $oid $si $tr)
     if ($n10 -match '^\d+' -and $n -gt [int]$Matches[0]) { $fl += "cost +10% after $n10" }
     if ($si -and $null -ne $si.q -and $n * $made -gt $si.q) { $fl += 'more than listed' }
-    if ($oid) { $fl += SalesFlags $oid $si }
     [pscustomobject][ordered]@{ recipe = $r['name']; char = $en.e.char; crafts = $n; 'cost/craft' = Fmt $per; sell = Fmt $sell
         BE = $(if ($null -ne $per) { Fmt ($per / ($made * $AhKeep)) } else { '-' }); vend = Fmt (VendSell $oid)
         'profit/craft' = Fmt $pc; total = $(if ($null -ne $pc) { Fmt ($pc * $n) } else { '-' })
@@ -83,10 +80,11 @@ if ($ahL) { "  BUY ON AH:     " + ($ahL -join ', ') }
 if ($missing) { "  NO PRICE:      " + ($missing -join ', ') + '  (not counted)' }
 "  Cash to spend:            $(Fmt $cash)"
 "  Own materials used:       $(Fmt $ownVal) (market value)"
-"  Revenue (AH min, -5%):    $(Fmt $rev)"
+"  Revenue (expected, -5%):  $(Fmt $rev)"
 "  Profit in cash:           $(Fmt ($rev - $cash))"
 "  Profit if own mats count: $(Fmt ($rev - $cash - $ownVal))"
 "  (BE = break-even AH price per unit; vend = vendor sell price; N10 = crafts until reagent cost per craft is +10%;"
+"   profit and revenue use the expected price = min(sell, sold@): what buyers really paid when that is below the asking price;"
 "   s2h/s7h/s24h/s7d = estimated units sold, sold@ = their avg price ($(SalesCovTxt));"
 "   'up to' = most expensive AH lot you will need; ? = estimate beyond the known price tiers; AH deposit not included)"
 return

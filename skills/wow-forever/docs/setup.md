@@ -29,4 +29,6 @@ Other setup switches: `-AddonOnly` redeploys the addon (and removes files it no 
 | 5 | **Battle.net API** (optional) | hourly full AH snapshot without logging in | the `apiConfig` file holds `id`, `secret`, `region`, `namespace`, `ruleset` and `house` (≠ 0), and a token request succeeds | `setup.cmd -ApiOnly` (human), then `find-house.ps1 -Save` |
 | 6 | PowerShell 5.1 | runs the scripts | always present on Windows | — |
 
+`scripts\query\status.ps1` checks rows 1-5 in one read-only run (`OK` / `ACTION:` lines; it does not test the API key online).
+
 Say which requirements are missing or stale (an unscanned character, an old scan) and work with what is available.
