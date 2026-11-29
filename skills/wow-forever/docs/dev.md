@@ -1,6 +1,6 @@
 # WoW Forever: changing the tools (sub-skill of wow-forever)
 
-Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The folder layout is in `SKILL.md`.
+Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The file map is below; launchers `setup.cmd`, `ah-watch.cmd`, `craft.cmd` (opens Claude Code on Sonnet with "what to craft now?"; setup copies it and an `ah-watch.cmd` stub to `%USERPROFILE%\wow-forever-ah\`).
 
 ## Files
 
