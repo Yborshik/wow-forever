@@ -109,7 +109,7 @@ Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE
 
 ## Item index (`items.json`)
 
-About 2 MB of static item data, **not AH prices** (those are in `latest.json` and `history\`). It holds ~19.6k items with `n` name, `q` quality, `c/s` class/subclass, `lvl`, `src`, `sell` (what a vendor pays the player: the price floor, used by `deals`) and `buy`.
+About 2 MB of static item data, **not AH prices** (those are in `latest.json` and `history\`). It holds ~19.6k items with `n` name, `q` quality, `c/s` class/subclass, `lvl` (item level), `rl` (required character level; 0 = none or unknown; older indexes get it backfilled once by `index`, about 100 search calls), `src`, `sell` (what a vendor pays the player: the price floor, used by `deals`) and `buy`.
 - **`buy` is Blizzard's base purchase price and exists for every item, even ones no vendor sells (e.g. Light Leather), so never use it as a reagent cost or as proof that a vendor sells the item.** For real vendor availability and prices use CraftAdvisor `vendorBuy` (Auctionator's merchant cache) or Mastercraft `VendorData.lua`.
 - Sources in order: `forever` (static-forever search), `classic` (static-classic1x search or direct `/item/{id}`; old items Forever didn't re-publish, e.g. 647 Destiny), `game` (names CraftAdvisor saw in game) and `miss` (about 200 brand-new Forever items unknown to every API, shown as `#id`; they get names after an in-game "Scan market" plus `ah.ps1 index`).
 - `fetch-ah.ps1` runs `index` after every new snapshot, and `ah.ps1` builds it automatically the first time it's missing (about 1–2 min). `index -Full` retries the unknown ids.

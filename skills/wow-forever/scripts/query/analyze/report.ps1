@@ -45,7 +45,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
             make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r; pk = $pk; rank = [int]$p['rank']; maxRank = [int]$p['maxRank'] } } } }
 
     if (-not $NoLegend) {
-    "Columns: cost = reagents for 1 craft, each bought up the AH ladder for $Batch craft(s) (-Batch), or crafted when cheaper (MAKE vs BUY below); sell = AH min per unit;"
+    "Columns: lvl = required character level to use the crafted item (empty = none: reagents, kits for any level); cost = reagents for 1 craft, each bought up the AH ladder for $Batch craft(s) (-Batch), or crafted when cheaper (MAKE vs BUY below); sell = AH min per unit;"
     "med = shown if >10% above min; BE = break-even AH price per unit (after 5% cut); vend = vendor sell price; depth = qty/Listings[/Sellers];"
     "3h = listed qty ~3h>2h>1h ago>now and min-price change over that time; now = crafts from bags+bank of all chars, (Nv) = if you also buy vendor reagents;"
     "N10 = crafts until one more craft costs >10% more than the first (reagent price tiers), '?' = known price tiers ran out first, 40+ = no rise within 40; (v) in toBuy = sold by a vendor."
@@ -68,7 +68,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
         "== $($g.Group[0].char) - $($g.Group[0].prof)"
         $show = if ($All) { $g.Group } else { @($g.Group | Where-Object { $null -ne $_.profit -and $_.profit -gt 0 }) }
         $show | Sort-Object $sortKey | ForEach-Object { [pscustomobject][ordered]@{
-            recipe = $_.recipe; diff = $_.diff; cost = Fmt $_.cost; sell = Fmt $_.sell
+            recipe = $_.recipe; lvl = ReqLvl $ctx $_.oid; diff = $_.diff; cost = Fmt $_.cost; sell = Fmt $_.sell
             med = if ($_.med -and $_.sell -and $_.med -gt 1.1 * $_.sell) { Fmt $_.med } else { '' }
             profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend
             s2h = SoldTxt $ctx $_.oid '2sc'; s7h = SoldTxt $ctx $_.oid '7h'; s24h = SoldTxt $ctx $_.oid '24h'; s7d = SoldTxt $ctx $_.oid '7d'; 'sold@' = SoldAvg $ctx $_.oid
@@ -88,13 +88,13 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
             $net = $_.cost - $back; $cl = McColours $ctx $_.pk $_.rec
             $ch = if ($cl) { Get-SkillChance $cl $_.rank } else { $chance[[string]$_.diff] }
             if ($ch -le 0) { return }
-            [pscustomobject]@{ recipe = $_.recipe; diff = $_.diff; ch = $ch; net = $net; per = $(if ($net -gt 0) { $net / $ch } else { $net }); depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy; cols = ColTxt $cl $_.rank } } |
+            [pscustomobject]@{ recipe = $_.recipe; oid = $oid; diff = $_.diff; ch = $ch; net = $net; per = $(if ($net -gt 0) { $net / $ch } else { $net }); depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy; cols = ColTxt $cl $_.rank } } |
             Sort-Object per | Select-Object -First 6)
         if ($su.Count) {
             ""
             "  SKILL-UP:"
             $su | ForEach-Object { [pscustomobject][ordered]@{
-                recipe = $_.recipe; diff = $_.diff; chance = '{0:P0}' -f $_.ch; 'net/craft' = Fmt $_.net; 'per point' = Fmt $_.per; colours = $_.cols; depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy } } | Out-Rows
+                recipe = $_.recipe; lvl = ReqLvl $ctx $_.oid; diff = $_.diff; chance = '{0:P0}' -f $_.ch; 'net/craft' = Fmt $_.net; 'per point' = Fmt $_.per; colours = $_.cols; depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy } } | Out-Rows
         }
         $g0 = $g.Group[0]
         if (-not ($ctx.mc -and $ctx.mc.recipes[$g0.pk])) { continue }
@@ -108,7 +108,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
             ""
             "  WORTH LEARNING (not known yet, learnable now, earns per craft):"
             $wl | ForEach-Object { $si = if ($_.oid) { SellInfo $ctx $_.oid } else { $null }
-                [pscustomobject][ordered]@{ recipe = $_.name; get = $_.how; cost = Fmt $_.cost; 'profit/craft' = Fmt (-$_.net)
+                [pscustomobject][ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; get = $_.how; cost = Fmt $_.cost; 'profit/craft' = Fmt (-$_.net)
                     depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' })
                     s24h = SoldTxt $ctx $_.oid '24h'; s7d = SoldTxt $ctx $_.oid '7d'; 'sold@' = SoldAvg $ctx $_.oid
                     note = $(if ($null -eq $bestKnown -or (-$_.net) -gt $bestKnown) { 'BEATS every known recipe' } else { '' }) } } | Out-Rows

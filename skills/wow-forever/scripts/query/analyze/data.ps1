@@ -74,6 +74,11 @@ function Get-ScanHistory($ctx, [string]$kind, [string]$key) {
 function Idx($ctx, $id) {
     if ($null -eq $ctx.idx) { $ctx.idx = Read-ItemIndex $ctx.ahData }
     $ctx.idx[[string]$id] }
+# required character level to use an item ('' = none / unknown: reagents, or an index built before 'rl' existed)
+function ReqLvl($ctx, $id) {
+    if (-not $id) { return '' }
+    $e = Idx $ctx $id; if ($e -and $null -ne $e.rl -and [int]$e.rl -gt 1) { return [int]$e.rl }
+    return '' }
 function Name($ctx, $id) { $id = [string]$id
     $it = $ctx.items[$id]; if ($it -and $it['name']) { return $it['name'] }
     $m = $ctx.mItems[$id]; if ($m -and $m['name']) { return $m['name'] }

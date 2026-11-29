@@ -38,9 +38,9 @@ function Update-Index {
                 foreach ($res in $r.results) {
                     $d = $res.data; $k = [string]$d.id
                     $cur = $idx[$k]
-                    if ($cur -and $cur.n -and $cur.src -ne 'game') { continue }   # keep what we have
+                    if ($cur -and $cur.n -and $cur.src -ne 'game' -and $null -ne $cur.rl) { continue }   # keep what we have (re-read entries made before 'rl' existed)
                     $idx[$k] = [ordered]@{ n = $d.name.en_US; q = $d.quality.type; c = $d.item_class.name.en_US; s = $d.item_subclass.name.en_US
-                        sell = $d.sell_price; buy = $d.purchase_price; lvl = $d.level; src = $src }
+                        sell = $d.sell_price; buy = $d.purchase_price; lvl = $d.level; rl = [int]$d.required_level; src = $src }
                     if ($want.Contains([int]$d.id)) { $added++ }
                 }
                 $page++
@@ -58,6 +58,15 @@ function Update-Index {
         $a2 = Search-Ranges ($ns -replace 'forever', 'classic1x') 'classic' (Get-Missing)
         # some items are missing from the search index but answer a direct lookup
         $direct = Get-Missing
+        # backfill rl (required level) into entries indexed before it existed: once, about 100 search calls
+        $noRl = @($idx.Keys | Where-Object { $e = $idx[$_]; $e.n -and $e.src -ne 'game' -and $null -eq $e.rl } | ForEach-Object { [int]$_ } | Sort-Object)
+        if ($noRl.Count) {
+            Write-Output "index: reading the required level of $($noRl.Count) items"
+            $null = Search-Ranges $ns 'forever' @($noRl | Where-Object { $idx[[string]$_].src -ne 'classic' })
+            $null = Search-Ranges ($ns -replace 'forever', 'classic1x') 'classic' @($noRl | Where-Object { $null -eq $idx[[string]$_].rl })
+            # not in either search index (direct lookups only): mark as unknown so they are not searched again
+            foreach ($id in $noRl) { $e = $idx[[string]$id]; if ($null -eq $e.rl) { $e | Add-Member -NotePropertyName rl -NotePropertyValue 0 -Force } }
+        }
     }
     foreach ($id in $direct) {
         $k++; if ($k % 50 -eq 0) { Write-Progress -Activity 'item index (direct lookups)' -Status "$k / $($direct.Count)" -PercentComplete (100 * $k / $direct.Count) }
@@ -65,7 +74,7 @@ function Update-Index {
             try {
                 $d = Invoke-RestMethod -Uri "https://$($api.region).api.blizzard.com/data/wow/item/$($id)?namespace=$($pair2[0])" -Headers $hdr
                 $idx[[string]$id] = [ordered]@{ n = $d.name.en_US; q = $d.quality.type; c = $d.item_class.name.en_US; s = $d.item_subclass.name.en_US
-                    sell = $d.sell_price; buy = $d.purchase_price; lvl = $d.level; src = $pair2[1] }
+                    sell = $d.sell_price; buy = $d.purchase_price; lvl = $d.level; rl = [int]$d.required_level; src = $pair2[1] }
                 $a2b++; break
             } catch { }
         }

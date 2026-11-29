@@ -63,7 +63,7 @@ function Show-Plan($ctx, [string[]]$Plan, [string]$Char) {
         $fl = @(OutputFlags $ctx $oid $si $tr)
         if ($n10 -match '^\d+' -and $n -gt [int]$Matches[0]) { $fl += "cost +10% after $n10" }
         if ($si -and $null -ne $si.q -and $n * $made -gt $si.q) { $fl += 'more than listed' }
-        [pscustomobject][ordered]@{ recipe = $r['name']; char = $en.e.char; crafts = $n; 'cost/craft' = Fmt $per; sell = Fmt $sell
+        [pscustomobject][ordered]@{ recipe = $r['name']; lvl = ReqLvl $ctx $oid; char = $en.e.char; crafts = $n; 'cost/craft' = Fmt $per; sell = Fmt $sell
             BE = $(if ($null -ne $per) { Fmt ($per / ($made * $AhKeep)) } else { '-' }); vend = Fmt (VendSell $ctx $oid)
             'profit/craft' = Fmt $pc; total = $(if ($null -ne $pc) { Fmt ($pc * $n) } else { '-' })
             depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); '3h qty' = $(if ($tr) { $tr.txt } else { '' })

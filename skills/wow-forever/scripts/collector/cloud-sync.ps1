@@ -87,7 +87,10 @@ function Merge-Items([byte[]]$cloudBytes, [string]$path) {
     foreach ($p in $loc.PSObject.Properties) {
         if (-not $p.Value.n) { continue }
         $c = $idx.PSObject.Properties[$p.Name]
-        if ($c -and $c.Value.n) { continue }
+        if ($c -and $c.Value.n) {
+            # required level read here while the cloud index lacked it (cloud job on an older version)
+            if ($null -ne $p.Value.rl -and $null -eq $c.Value.rl) { $c.Value | Add-Member -NotePropertyName rl -NotePropertyValue $p.Value.rl -Force; $n++ }
+            continue }
         $idx | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force; $n++
     }
     if ($n -eq 0) { return , $cloudBytes }

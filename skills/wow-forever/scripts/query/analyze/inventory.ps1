@@ -29,7 +29,7 @@ function Show-Inventory($ctx, [string]$Char, [int]$Top = 25) {
     "   AH price = min(AH min, avg really sold); value = qty x the better of AH (after the 5% cut) and vendor; own = a reagent of your known recipes"
     "   (crafting may pay more: see the default report). Soulbound items can show up with a vendor value only. $(SalesCovTxt $ctx)"
     $rows | Select-Object -First $Top | ForEach-Object { [pscustomobject][ordered]@{
-        item = $_.item; qty = $_.qty; 'AH price' = Fmt $_.unit; vend = Fmt $_.vs; value = Fmt $_.value; sell = $_.where; depth = $_.depth
+        item = $_.item; lvl = ReqLvl $ctx $_.id; qty = $_.qty; 'AH price' = Fmt $_.unit; vend = Fmt $_.vs; value = Fmt $_.value; sell = $_.where; depth = $_.depth
         s24h = SoldTxt $ctx $_.id '24h'; s7d = SoldTxt $ctx $_.id '7d'; 'sold@' = SoldAvg $ctx $_.id; own = $(if ($_.reagent) { 'reagent' } else { '' }) } } | Out-Rows
     $sumAh = ($rows | Where-Object { $_.where -like 'AH*' } | Measure-Object value -Sum).Sum
     $sumV = ($rows | Where-Object { $_.where -eq 'VENDOR' } | Measure-Object value -Sum).Sum
