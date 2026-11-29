@@ -190,10 +190,11 @@ local function LiveOnResults(isCommodity, ref)
                 table.insert(rows, { r.unitPrice, r.quantity, r.owners, r.totalNumberOfOwners })
             end
         else
-            -- non-commodity: one auction per row, buyout for the whole auction (almost always quantity 1)
+            -- non-commodity: buyoutAmount is PER UNIT, also when a row holds several (checked against the full
+            -- scan: dividing by quantity gave quivers at 1c instead of ~80c)
             local r = AH.GetItemSearchResultInfo(key, i)
             if r and r.buyoutAmount and r.buyoutAmount > 0 and (r.quantity or 0) > 0 then
-                table.insert(rows, { r.buyoutAmount / r.quantity, r.quantity, r.owners, r.totalNumberOfOwners })
+                table.insert(rows, { r.buyoutAmount, r.quantity, r.owners, r.totalNumberOfOwners })
             end
         end
     end
