@@ -1,10 +1,10 @@
 # data.ps1 - loads CraftAdvisorDB and picks the price sources (API snapshot / in-game scan / live refresh / Auctionator); prints the source header.
 # Part of analyze.ps1: only functions, every one gets the context $ctx as its first parameter (see the header of analyze.ps1). ASCII only.
 
-function Invoke-Refresh([string]$ScriptsDir, [string]$AhSettings) {   # -Refresh: one fetch-ah.ps1 run, its last line is printed
-    $fa = Join-Path $ScriptsDir 'collector\fetch-ah.ps1'
+function Invoke-Refresh([string]$ScriptsDir, [string]$AhSettings) {   # -Refresh: one data\sync.ps1 run, its last line is printed
+    $fa = Join-Path $ScriptsDir 'data\sync.ps1'
     $fo = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $fa -Settings $AhSettings | ForEach-Object { "$_" })
-    "Refresh (fetch-ah): " + $(if ($fo.Count) { $fo[-1] } else { 'no output' })
+    "Refresh (sync): " + $(if ($fo.Count) { $fo[-1] } else { 'no output' })
 }
 
 # Builds the context: the game data file plus the market prices to use. Prints nothing (what went wrong on the way is in $ctx.warnings).
@@ -28,7 +28,7 @@ function Get-AnalyzeData([string]$File, [string]$AhSettings) {
     $ctx.gameItems = $ctx.mItems   # in-game scan items keep seller data even when API prices replace mItems
     $ctx.own = @{}; if ($db['chars']) { foreach ($k in $db['chars'].Keys) { $ctx.own[($k -split '-')[0]] = $true } }
     $ctx.mSrc = if ($ctx.mk) { 'game' } else { $null }   # where mItems came from: game | API | live
-    # Battle.net API snapshot (fetch-ah.ps1): used instead of the in-game scan when newer
+    # Battle.net API snapshot (cloud, data\sync.ps1): used instead of the in-game scan when newer
     if (Test-Path $AhSettings) {
         $ctx.cfg = Get-WfSettings $AhSettings
         $ctx.ahData = $ctx.cfg.dataDir; $ctx.scanDir = Get-GameScanDir $ctx.ahData

@@ -13,16 +13,15 @@ Shareable skill: no personal data here. Reply in the user's language.
 | File | When |
 |---|---|
 | `docs\trade.md` | crafting, professions, AH, prices, inventory, gold, "що крафтити", "проаналізуй". **Always before answering these** |
-| `docs\reference.md` | details behind trade.md (CraftAdvisorDB schema, API, collector, sellers, item index, Mastercraft), only when needed |
-| `docs\setup.md` | setup, reinstall/update, API key, missing requirements |
+| `docs\reference.md` | details behind trade.md (CraftAdvisorDB schema, cloud AH data, sellers, item index, Mastercraft), only when needed |
+| `docs\setup.md` | setup, reinstall/update, missing requirements |
 | `docs\dev.md` | editing the addon or scripts (file map is there) |
 | `docs\game.md` | facts about the game; "why can't you connect to the game directly" |
 
-3. **Run scripts** as `powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\<group>\<name>.ps1" ...` (groups: `setup`, `collector`, `query`, `lib`; docs name scripts by bare name).
+3. **Run scripts** as `powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\<group>\<name>.ps1" ...` (groups: `setup`, `data`, `query`, `lib`; docs name scripts by bare name).
    - `analyze.ps1` prints an `ADDON ACTION:` line when the addon is off: do what it says (`setup.ps1 -AddonOnly -NonInteractive` is safe to run, then the user does `/reload`).
    - Data looks off / "is everything set up?" → `scripts\query\status.ps1` (read-only, one `OK`/`ACTION:` line per part).
 
 Always:
-- Never print or copy the Battle.net API secret anywhere; scripts read it from the `apiConfig` file.
 - The game is newer than your training data: check game facts on the web (see `docs\game.md`), never from memory.
 - Never suggest or build memory reading, code injection or any gameplay/AH automation (ban risk).

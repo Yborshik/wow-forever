@@ -8,15 +8,10 @@ $WfLibDir = $PSScriptRoot
 $AhKeep = 0.95
 
 # settings.json with every missing key filled in from settings.template.json, so a settings file
-# created by an older version keeps working. wowPath / apiConfig / dataDir come back expanded.
+# created by an older version keeps working (keys the template no longer has are ignored). wowPath / dataDir come back expanded.
 function Get-WfSettings([string]$Path) {
     if (-not (Test-Path $Path)) { throw "No settings at $Path - run setup first (scripts\setup\setup.ps1)." }
     $cfg = Get-Content $Path -Raw | ConvertFrom-Json
-    # settings from before dataSource existed (1.6.0): whoever has their own API key keeps collecting locally;
-    # the template default (cloud) applies to everyone else
-    if (-not $cfg.PSObject.Properties['dataSource'] -and $cfg.apiConfig -and (Test-Path ([Environment]::ExpandEnvironmentVariables([string]$cfg.apiConfig)))) {
-        $cfg | Add-Member -NotePropertyName dataSource -NotePropertyValue 'local'
-    }
     $tplPath = Join-Path $WfLibDir '..\setup\settings.template.json'
     if (Test-Path $tplPath) {
         $tpl = Get-Content $tplPath -Raw | ConvertFrom-Json
@@ -32,7 +27,7 @@ function Get-WfSettings([string]$Path) {
             }
         }
     }
-    foreach ($k in 'wowPath', 'apiConfig', 'dataDir') { $cfg.$k = [Environment]::ExpandEnvironmentVariables([string]$cfg.$k) }
+    foreach ($k in 'wowPath', 'dataDir') { $cfg.$k = [Environment]::ExpandEnvironmentVariables([string]$cfg.$k) }
     $cfg
 }
 
@@ -46,27 +41,16 @@ function Get-WfSnapshotUnix([string]$DataDir) {
     if ($m.Success) { [long]$m.Groups[1].Value } else { 0 }
 }
 
-# One writer at a time for the collector (ah-watch and an "analyze -Refresh" can start fetch-ah together,
-# and both would append the same snapshot to history and sales). Named mutex, per Windows session;
-# re-entrant for the same thread, so fetch-ah -> diff-ah in one process is fine. Released when the process
-# ends even without Exit-WfLock (the next one gets AbandonedMutexException, which counts as acquired).
-function Enter-WfLock([string]$Name = 'wow-forever-collector', [int]$TimeoutSec = 600) {
+# One sync at a time (two "analyze -Refresh" can start sync.ps1 together and would write the same files).
+# Named mutex, per Windows session; re-entrant for the same thread. Released when the process ends even
+# without Exit-WfLock (the next one gets AbandonedMutexException, which counts as acquired).
+function Enter-WfLock([string]$Name = 'wow-forever-sync', [int]$TimeoutSec = 600) {
     $m = New-Object System.Threading.Mutex($false, "Local\$Name")
     try { $got = $m.WaitOne([TimeSpan]::FromSeconds($TimeoutSec)) } catch [System.Threading.AbandonedMutexException] { $got = $true }
-    if (-not $got) { $m.Dispose(); throw "another collector run has held the lock for over $TimeoutSec s - try again later" }
+    if (-not $got) { $m.Dispose(); throw "another sync has held the lock for over $TimeoutSec s - try again later" }
     $m
 }
 function Exit-WfLock($Lock) { if ($Lock) { try { $Lock.ReleaseMutex() } catch { }; $Lock.Dispose() } }
-
-# Battle.net API credentials file (never print its secret).
-function Get-BnetApi($cfg) {
-    if (-not (Test-Path $cfg.apiConfig)) { throw "No Battle.net API credentials at $($cfg.apiConfig) - a human runs setup.cmd -ApiOnly." }
-    Get-Content $cfg.apiConfig -Raw | ConvertFrom-Json
-}
-function Get-BnetToken($api) {
-    $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($api.id):$($api.secret)"))
-    (Invoke-RestMethod -Method Post -Uri 'https://oauth.battle.net/token' -Headers @{ Authorization = "Basic $pair" } -Body @{ grant_type = 'client_credentials' }).access_token
-}
 
 # Newest CraftAdvisor SavedVariables file of any account (FileInfo), or $null.
 function Find-CraftAdvisorFile([string]$WowPath) {

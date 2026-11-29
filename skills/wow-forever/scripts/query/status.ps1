@@ -13,7 +13,7 @@ function Line($name, $ok, $text) { '{0,-15}{1}{2}' -f "${name}:", $(if ($ok) { '
 
 if (-not (Test-Path $Settings)) { Line 'settings' $false "none at $Settings - run scripts\setup\setup.ps1 -NonInteractive (docs\setup.md)"; exit 0 }
 $cfg = Get-WfSettings $Settings
-Line 'settings' $true "$Settings (dataSource = $($cfg.dataSource)$(if ($cfg.faction) { ", faction = $($cfg.faction)" }))"
+Line 'settings' $true "$Settings (AH data: $($cfg.cloud.repo), $($cfg.cloud.region) house $($cfg.cloud.house)$(if ($cfg.faction) { ", faction = $($cfg.faction)" }))"
 $profilePath = Join-Path (Split-Path $Settings) 'profile.md'
 Line 'profile' (Test-Path $profilePath) $(if (Test-Path $profilePath) { $profilePath } else { "no profile.md next to the settings - run setup" })
 
@@ -32,14 +32,10 @@ if ($wowOk) {
 
 # ---- AH data
 $snap = Get-WfSnapshotUnix $cfg.dataDir
-$hint = if ($cfg.dataSource -eq 'cloud') { "run scripts\collector\fetch-ah.ps1; if it says 'no newer snapshot in the cloud', the cloud job of $($cfg.cloud.repo) is not running (its Actions page; the external cron trigger or its token may have expired)" }
-        else { "run scripts\collector\fetch-ah.ps1 and read its last line (API key: $($cfg.apiConfig))" }
+$hint = "run scripts\data\sync.ps1 and read its last line; if the cloud has not updated for hours, the collector of $($cfg.cloud.repo) is not running (its Actions page; the cron-job.org trigger or its token may have expired)"
 if (-not $snap) { Line 'AH snapshot' $false "none yet - $hint" }
 else { $h = AgoHours $snap; Line 'AH snapshot' ($h -le 2.1) "$(LocalT $snap) local, $(Ago $snap)$(if ($h -gt 2.1) { " - $hint" })" }
-if ($cfg.dataSource -ne 'cloud') {
-    $apiOk = Test-Path $cfg.apiConfig; $house = if ($apiOk) { [int](Get-Content $cfg.apiConfig -Raw | ConvertFrom-Json).house } else { 0 }
-    Line 'API key' ($apiOk -and $house) $(if (-not $apiOk) { "no file $($cfg.apiConfig) - a human runs setup.cmd -ApiOnly" } elseif (-not $house) { 'house not set - scripts\setup\find-house.ps1 -Save after an in-game Scan market' } else { "file present, house $house (not tested here: no network calls)" })
-}
+if ($cfg.PSObject.Properties['dataSource'] -and $cfg.dataSource -eq 'local') { "               note: dataSource = local in settings.json is ignored since 2.0.0 (data always comes from the cloud)" }
 $log = Join-Path $cfg.dataDir 'fetch.log'
 if (Test-Path $log) { $last = Get-Content $log -Tail 1; "               last fetch.log line: $last" }
 foreach ($d in 'hourly', 'sales') {
@@ -51,9 +47,7 @@ foreach ($d in 'hourly', 'sales') {
     Line $what ($fs.Count -gt 0) $(if ($fs.Count) { "$($fs.Count) day file(s) from $($fs[0].BaseName), $($times.Count) snapshot(s) in the newest, last $(if ($newest) { Ago $newest } else { '-' })" } else { 'none yet - it builds up hour by hour once snapshots arrive' })
 }
 $idx = Join-Path $cfg.dataDir 'items.json'
-Line 'item index' (Test-Path $idx) $(if (Test-Path $idx) { "items.json $([Math]::Round((Get-Item $idx).Length / 1MB, 1)) MB" } else { 'no items.json - run scripts\query\ah.ps1 index (or fetch-ah.ps1)' })
-$watch = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*ah-watch.ps1*' })
-"watcher:       $(if ($watch.Count) { 'running (hourly updates)' } else { "not running (optional: $(Join-Path (Split-Path $Settings) 'ah-watch.cmd'); analyze -Refresh updates on demand)" })"
+Line 'item index' (Test-Path $idx) $(if (Test-Path $idx) { "items.json $([Math]::Round((Get-Item $idx).Length / 1MB, 1)) MB" } else { 'no items.json - run scripts\data\sync.ps1' })
 
 # ---- CraftAdvisor data
 $sv = if ($wowOk) { Find-CraftAdvisorFile $cfg.wowPath } else { $null }

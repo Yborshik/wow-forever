@@ -11,7 +11,7 @@ $script:latest = $null
 function Get-Latest {
     if (-not $script:latest) {
         $p = Join-Path $dataDir 'latest.json'
-        if (-not (Test-Path $p)) { throw 'No latest.json - run fetch-ah.ps1 first.' }
+        if (-not (Test-Path $p)) { throw 'No latest.json - run scripts\data\sync.ps1 first.' }
         $script:latest = Get-Content $p -Raw | ConvertFrom-Json
     }
     $script:latest
@@ -24,10 +24,8 @@ function Get-Index {
         $script:index = @{}
         if (Test-Path $indexPath) {
             foreach ($p in (Get-Content $indexPath -Raw | ConvertFrom-Json).PSObject.Properties) { $script:index[$p.Name] = $p.Value }
-        } elseif ($Command -ne 'index' -and (Test-Path (Join-Path $dataDir 'latest.json'))) {
-            # first use on a fresh install: build the index now
-            Write-Host 'No item index yet - building it once (about a minute)...'
-            Update-Index | ForEach-Object { Write-Host $_ }
+        } elseif ($Command -ne 'index') {
+            Write-Host 'No item index (items.json) yet - run scripts\data\sync.ps1; names show as #id until then.'
         }
     }
     $script:index

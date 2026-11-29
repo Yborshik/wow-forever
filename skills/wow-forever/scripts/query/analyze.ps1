@@ -6,7 +6,7 @@
 #   -Seller <name>: what one seller lists (items, qty, prices) and their history.
 #   -Plan "Recipe A:3,Recipe B x6": one shopping list for several crafts (bags used first, vendor/AH/craft split, cash, profit).
 #      Names: exact or a unique part of the name. Without a count = 1 craft.
-#   -Refresh: run fetch-ah.ps1 first (instant when the API snapshot is < 1 h old).
+#   -Refresh: run data\sync.ps1 first (instant when the snapshot is < 1 h old).
 #   -All: also list losing recipes in full (by default they are collapsed into one line).
 #   -MySales [-Days N]: own AH activity per item: posted, sold (avg price), expired, cancelled, bought, deposits.
 #   -Journal [-Days N] [-Top N]: the same events one by one, newest first (incl. gold/items taken from mail).

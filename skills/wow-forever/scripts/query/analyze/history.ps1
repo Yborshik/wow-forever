@@ -5,7 +5,7 @@
 function Add-History($ctx) {
     # 3-hour trend (API hourly history): series[id][time] = [min, qty]; sAt[h] = the snapshot time closest to h hours ago
     $ctx.series = @{}; $ctx.sAt = @{}; $ctx.trendCache = @{}
-    # estimated sales (collector\diff-ah.ps1) per window: 2sc = the last 2 API snapshots, then 7 h, 24 h, 7 days
+    # estimated sales (cloud collector, diff.ps1 in the data repo) per window: 2sc = the last 2 API snapshots, then 7 h, 24 h, 7 days
     # salesBy[window][id] = [units sold, copper paid]; salesCov[window] = snapshots (2sc) or hours of data the window really has
     $wins = [ordered]@{ '2sc' = 0; '7h' = 7; '24h' = 24; '7d' = 168 }
     $ctx.salesBy = @{}; $ctx.salesCov = @{}; foreach ($w in $wins.Keys) { $ctx.salesBy[$w] = @{}; $ctx.salesCov[$w] = 0 }

@@ -1,10 +1,10 @@
 # sales.ps1 - ah.ps1 sales [<item>]
 # Part of ah.ps1 (dot-sourced into its scope; see the header of ah.ps1). ASCII only.
 
-# estimates written by collector\diff-ah.ps1 (see the header of that file for the rules)
+# estimates made by the cloud collector (wow-forever-data repo, collector\diff.ps1; rules in its header and reference.md)
 $sDir = Join-Path $dataDir 'history\sales'
 $files = @(Get-ChildItem $sDir -Filter '*.csv' -ErrorAction SilentlyContinue | Sort-Object Name)
-if (-not $files) { throw 'No sales data yet - it needs two API snapshots (fetch-ah.ps1 runs diff-ah.ps1).' }
+if (-not $files) { throw 'No sales data yet - run scripts\data\sync.ps1.' }
 $legend = 'sold = most likely bought (estimate; certain = commodity lot shrank); cancel = vanished early while a cheaper lot stayed; ended = vanished near expiry (expired or sold); new = units posted'
 if ($Args2) {
     $id = (Resolve-Item ($Args2 -join ' '))[0]

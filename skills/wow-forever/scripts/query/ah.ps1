@@ -1,11 +1,11 @@
-# ah.ps1 - compact queries over the collected AH data (Battle.net API snapshots).
+# ah.ps1 - compact queries over the AH data (hourly Battle.net API snapshots from the cloud, data\sync.ps1).
 # Designed for Claude: few rows, one line per item, names and ids both accepted.
 #
-#   ah.ps1 index                         build/update the item name index (items.json) from the Blizzard API
+#   ah.ps1 index                         add names seen in game to the item index (items.json comes from the cloud)
 #   ah.ps1 find <text> [-Top N]          item ids by (part of) name, with current AH min/qty
 #   ah.ps1 price <item> [<item> ...]     min/p25/median, qty, listings, change vs 1h and 24h, vendor sell
 #   ah.ps1 history <item> [-Days N]      hourly history (daily rows for older days)
-#   ah.ps1 lots <item> [-Top N]          individual auctions in the newest raw snapshot
+#   ah.ps1 lots <item> [-Top N]          price tiers (unit price : qty) of the current snapshot
 #   ah.ps1 sales <item> [-Days N]        estimated sales per snapshot (sold/cancelled/expired, avg sold price)
 #   ah.ps1 sales [-Hours N] [-Class text] [-Top N]   items with the most estimated sales by value
 #   ah.ps1 movers [-Hours N] [-MinValue copper] [-Top N]   biggest price moves vs N hours ago
@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 $Args2 = @($Args2 | ForEach-Object { $_ } | ForEach-Object { [string]$_ })
 
 # The code lives in query\ah\: common.ps1 (shared helpers), index.ps1 (Update-Index), and one file per command.
-. (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, API helpers
+. (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows
 trap { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }   # one short line, no stack trace (saves tokens)
 $cfg = Get-WfSettings $Settings
 $mod = Join-Path $PSScriptRoot 'ah'

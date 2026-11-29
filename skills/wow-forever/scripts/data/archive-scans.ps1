@@ -1,7 +1,7 @@
 # Copies every in-game market scan held by the CraftAdvisor addon (market.latest + market.older) into
 # <dataDir>\game-scans\ (full scan files + monthly price/seller history CSVs; see Save-GameScans in common.ps1).
-# The addon keeps only its last few scans, so this must run after each Reload: ah-watch runs it every
-# cycle and analyze.ps1 on every start. Cheap when nothing changed (checks the file time first).
+# The addon keeps only its last few scans, so this should run after each Reload: analyze.ps1 does the
+# same on every start. Cheap when nothing changed (checks the file time first).
 # Usage: archive-scans.ps1 [-Settings path] [-Force]
 param([string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'), [switch]$Force)
 $ErrorActionPreference = 'Stop'

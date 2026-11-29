@@ -6,25 +6,15 @@
   "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
   "faction": "",
 
-  "_dataSource": "Where AH data (latest.json, history, items.json) comes from. local = this PC downloads it from the Battle.net API (needs an API key, run ah-watch). cloud = download the ready data that a GitHub Actions job collects every hour for cloud.house (no API key; ah-watch and analyze sync it). In-game scans, CraftAdvisor data and game-scans stay local either way.",
-  "dataSource": "cloud",
-  "cloud": { "repo": "Yborshik/wow-forever-data", "tag": "ah-latest", "house": 113, "region": "eu", "syncMinute": 40 },
+  "_cloud": "AH data (latest.json, history, items.json) is collected every hour for EU auction house 113 by github.com/<repo> and published in its release <tag>; scripts\\data\\sync.ps1 downloads it (analyze -Refresh runs it).",
+  "cloud": { "repo": "Yborshik/wow-forever-data", "tag": "ah-latest", "house": 113, "region": "eu" },
 
-  "apiConfig": "%USERPROFILE%\\.bnet-api.json",
   "dataDir": "%USERPROFILE%\\wow-forever-ah\\data",
 
-  "endpoints": ["commodities", "items"],
-
-  "rawRetentionDays": 2,
+  "_history": "historyHourlyDays: how many days of hourly rows the cloud keeps before compacting them to daily (must match the collector). historyDailyDays: how long game-scan history is kept.",
   "historyHourlyDays": 7,
   "historyDailyDays": 365,
 
-  "ladderLevels": 8,
-
   "_gameScans": "In-game market scans are archived into dataDir\\game-scans after each Reload: full scan files for gameScanDays, price/seller history for historyDailyDays.",
-  "gameScanDays": 30,
-
-  "_watch": "ah-watch (console app): runs fetch every hour at fetchMinute (local clock). The API snapshot appears at about :22 UTC; if it is late, retry every retryMinutes until it shows up.",
-  "fetchMinute": 25,
-  "retryMinutes": 5
+  "gameScanDays": 30
 }

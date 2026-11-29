@@ -1,26 +1,26 @@
 # WoW Forever — trade & crafting (sub-skill of wow-forever)
 
 Read this for professions, crafting, the AH, prices, gold, "що крафтити", "проаналізуй". The user's paths, characters and AH house are in `%USERPROFILE%\wow-forever-ah\profile.md`.
-Schema, API endpoints, the collector, sellers, the item index and Mastercraft are in **`docs\reference.md`**: open it only when a question needs those details.
+Schema, the cloud AH data, sellers, the item index and Mastercraft are in **`docs\reference.md`**: open it only when a question needs those details.
 
-Scripts: `$q = "<skill>\scripts\query"`; `$c = "<skill>\scripts\collector"`.
+Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 
 ## Which source for what (decided with the user 2026-11-28)
 
 | Need | Source |
 |---|---|
-| Prices, depth, history | **Battle.net API** (`fetch-ah.ps1` / the user's `ah-watch`): the primary source, updated hourly at about :22 UTC. With `dataSource = cloud` the same data comes from the cloud job, a few minutes later; the commands don't change |
+| Prices, depth, history, sales estimate | **Battle.net API snapshots from the cloud** (EU house 113, `sync.ps1`): the primary source, hourly; Blizzard publishes at about :22 UTC and the cloud copy is ready a few minutes later |
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
 | Seller names | in-game **"Scan market"** with "Save seller names" ticked in the CraftAdvisor window (see reference.md) |
-| A price "right now", or no API key | in-game "Scan market" (optional) |
+| A price "right now" | in-game "Scan market" (optional) |
 | Live prices of the user's own crafts/reagents right before crafting or posting | in-game **"Refresh my items"** + Reload (optional; `src=live` in analyze, see reference.md) |
 
-- **Don't ask the user to scan the AH in game before an analysis.** Run `& "$c\fetch-ah.ps1"` first. It is instant and offline while the snapshot is < 1 h old, so running it before every analysis is fine. It writes files, so in plan mode skip it and say how old the snapshot is.
+- **Don't ask the user to scan the AH in game before an analysis.** Run `& "$d\sync.ps1"` first (or `analyze -Refresh`). It is instant and offline while the snapshot is < 1 h old, so running it before every analysis is fine. It writes files, so in plan mode skip it and say how old the snapshot is.
 - Do ask for "Scan professions" (CraftAdvisor window: minimap icon or `/ca`; or `/ca update`) when recipes or inventory are stale, or a character was never scanned. Open the bank first if it changed.
 
 ## "Що крафтити": one command
 
-`& "$q\analyze.ps1" -Refresh [-Char <Name>] [-Batch N] [-All]` prints, per character and profession, the **profitable** recipes sorted by profit; losing ones are collapsed into one line (`-All` lists them). `-Refresh` runs `fetch-ah.ps1` first (skip it in plan mode). The header gives the snapshot time **and its age** (all times are local).
+`& "$q\analyze.ps1" -Refresh [-Char <Name>] [-Batch N] [-All]` prints, per character and profession, the **profitable** recipes sorted by profit; losing ones are collapsed into one line (`-All` lists them). `-Refresh` runs `sync.ps1` first (skip it in plan mode). The header gives the snapshot time **and its age** (all times are local).
 The report prints its own legend for every column and flag right under the header: read it there, it is the single source (don't restate it from memory). On a repeat run in the same conversation add **`-NoLegend`** (saves ~2.5k characters). `cost` walks the AH ladder for `-Batch` crafts (default 1); `sell` is the AH min (what sellers ask); **`profit`/`margin%` use the expected price = min(`sell`, `sold@`)**, i.e. what buyers really paid when that is below the asking price, so a recipe that only looks good at the asking price is already among the losing ones; `s2h`/`s7h`/`s24h`/`s7d` (units sold) and `sold@` (their avg price) are estimates; `N10` says how many crafts fit before reagents get 10% dearer. A `STALE DATA:` line in the header means the snapshot is over 2 h old: say so, and run `scripts\query\status.ps1` if `-Refresh` doesn't cure it.
 After each profession:
 - **SKILL-UP**: the 6 cheapest known recipes per expected skill point (net cost after selling the result ÷ chance). With Mastercraft installed the chance is the real one at the current skill and `colours` says when each recipe turns yellow/green/grey.
@@ -58,7 +58,7 @@ This is normally enough. Use `ah.ps1` only for follow-ups.
 | `find <text>` | item ids by name, listed items first |
 | `price <items>` | min/p25/med, qty, lots, change vs 1 h and 24 h, vendor sell (`*` = Classic data) |
 | `history <item> [-Days N]` | the trend of one item |
-| `lots <item> [-Top N]` | individual auctions in the newest raw snapshot (time left, undercut tiers); with `dataSource = cloud` there are no fresh raw files, so it prints the current snapshot's price tiers instead |
+| `lots <item> [-Top N]` | price tiers of the current snapshot (unit price : qty, the cheapest 8); individual auctions are not available |
 | `sales <item> [-Days N]` | **does it actually sell?** per snapshot: sold (≈), avg sold price, certain, cancelled, ended (expired or sold), posted |
 | `sales [-Hours 24] [-Class text]` | items with the most estimated sales by value (what really moves) |
 | `movers [-Hours 24] [-MinValue copper]` | biggest p25 moves among markets worth ≥ MinValue with ≥ 5 lots |
