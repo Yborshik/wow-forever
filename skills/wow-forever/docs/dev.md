@@ -19,8 +19,9 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 | `scripts\collector\cloud-sync.ps1` | `dataSource = cloud`: downloads the cloud job's data from the GitHub release (fetch-ah hands over to it); `-Collector` restores the collector state (cloud job) |
 | `scripts\collector\cloud-publish.ps1` / `cloud-ci.ps1` | cloud job side: publish `dataDir` as release assets (gh CLI) / one run of the job (restore, fetch, publish); workflow in the `wow-forever-data` repo. A change here is live in the cloud at the next run, because the workflow uses `main` |
 | `ah-watch.cmd` → `scripts\collector\ah-watch.ps1` | console app that runs `fetch-ah` every hour (and `archive-scans`) |
-| `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`) |
-| `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`) |
+| `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`); only params + dispatch, the code is in `query\ah\` (see "Editing the scripts") |
+| `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`); only params + dispatch, the code is in `query\analyze\` |
+| `scripts\lib\lua.ps1` | `Read-LuaSavedVar` (SavedVariables parser, compiled C#), dot-sourced by `common.ps1` |
 | `README.md` | human-readable guide (Ukrainian), for sharing |
 
 Cross-script calls use paths relative to `$PSScriptRoot` (e.g. `..\query\ah.ps1`). Keep them in sync if files move.
@@ -63,6 +64,20 @@ Module rules:
 - No Lua interpreter is installed here: after an addon change ask the user to check for Lua errors in game (restart the client when the `.toc` file list changed).
 
 ## Editing the scripts
+
+- The two query scripts are split into modules: open only the one you change. Modules are **dot-sourced** into the entry script, so they share its variables and functions (`$script:` means the entry script); `return` in a module ends that module (the entry then returns), never use `break` outside a loop there. Use `$ScriptsDir` (analyze) instead of `$PSScriptRoot`, which inside a module points at the module's folder.
+
+| File | What it holds |
+|---|---|
+| `query\analyze\data.ps1` | `-Refresh`, loading `CraftAdvisorDB`, price sources (API snapshot / game scan / live refresh / Auctionator), the source header lines, `Name`, `Age`, `MSrc` |
+| `query\analyze\sellers.ps1` / `mysales.ps1` / `market.ps1` | `-Sellers`/`-Seller`, `-MySales`/`-Journal`, `-Market` (need only `data.ps1`) |
+| `query\analyze\costs.ps1` | owned items, `Ladder`, `FillUnit`, `BuyCost`, `MakeCost`/`UnitCost` (make-vs-buy), `SellInfo`, `VendSell`, `CraftCost`, `CraftsUntil`, `Made` |
+| `query\analyze\skillup.ps1` | Mastercraft catalog load (`$mc`, `$mcWant`), skill-up route: `SkillOptions`, `SeqRoute`, `PlanRoute`, `RouteSegments`. Loaded before `history.ps1` |
+| `query\analyze\history.ps1` | 3-hour trend (`Trend`), estimated sales (`$salesBy`, `SoldTxt`, `SoldAvg`, `SalesFlags`), `LowTxt` |
+| `query\analyze\plan.ps1` / `learn.ps1` / `report.ps1` | `-Plan`, `-Learn`, the default report (profit table, skill-up, TIP, make vs buy) |
+| `query\ah\common.ps1` | data paths, `Get-Latest`, `Get-Index`, `Name`, `Resolve-Item`, `Get-HourlyRows`, `Get-SnapshotAt` |
+| `query\ah\index.ps1` | `Update-Index` (items.json) |
+| `query\ah\<command>.ps1` | one file per command (`find`, `price`, `history`, `lots`, `sales`, `movers`, `deals`, `top`): `ah.ps1 <command>` runs `query\ah\<command>.ps1`; a new command = a new file + a line in the `ah.ps1` header |
 
 - Keep `.ps1` files **ASCII-only**, because PowerShell 5.1 reads BOM-less UTF-8 as ANSI, so Cyrillic turns into mojibake.
 - PowerShell variables are case-insensitive: a parameter `$A` and a variable `$a` are the same variable. Also, `@(@('a','b'))` flattens to `@('a','b')`; use `,@('a','b')` for a one-element array of pairs.

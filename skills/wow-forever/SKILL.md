@@ -34,8 +34,8 @@ scripts\setup\                setup.ps1, find-house.ps1, check-addon.ps1, settin
 scripts\collector\            fetch-ah.ps1 (one AH download), diff-ah.ps1 (sales estimate), ah-watch.ps1 (hourly loop),
                               archive-scans.ps1 (in-game market scans -> files),
                               cloud-sync.ps1 / cloud-publish.ps1 / cloud-ci.ps1 (dataSource = cloud, see reference.md)
-scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit)
-scripts\lib\                  common.ps1 (helpers every script dot-sources)
+scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit); their modules in query\ah\ and query\analyze\
+scripts\lib\                  common.ps1 (helpers every script dot-sources), lua.ps1 (SavedVariables parser)
 docs\                         sub-skills
 ..\..\README.md               human guide (Ukrainian), at the repo/plugin root
 ```
