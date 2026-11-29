@@ -76,14 +76,30 @@ if (Test-Path $AhSettings) {
         }
     }
 }
+# "Refresh my items" (addon, live per-item AH searches): an item's live entry replaces the snapshot when newer
+$liveTs = @{}; $liveT = 0; $liveNone = 0
+$lv = if ($db['market']) { $db['market']['live'] } else { $null }
+if ($lv -and $lv['items']) {
+    $snapT = switch ($mSrc) { 'API' { [long]$apiT } 'game' { [long]$mk['time'] } default { 0 } }
+    $merged = @{}; foreach ($k in $mItems.Keys) { $merged[[string]$k] = $mItems[$k] }   # copy: $gameItems keeps the scan as it was
+    foreach ($k in $lv['items'].Keys) { $e = $lv['items'][$k]; $t = [long]$e['t']; $id = [string]$k
+        if ($t -le $snapT) { continue }
+        if ($e['none']) { [void]$merged.Remove($id); $liveNone++ }
+        else { $merged[$id] = @{ name = $e['name']; n = $e['n']; q = $e['q']; s = $e['s']; min = $e['min']; p25 = $e['p25']; med = $e['med']; ladder = $e['ladder']; partial = $e['partial'] } }
+        $liveTs[$id] = $t; if ($t -gt $liveT) { $liveT = $t } }
+    if ($liveTs.Count) { $mItems = $merged; if (-not $mSrc) { $mSrc = 'live' } }
+}
+function MSrc($id) { if ($liveTs.ContainsKey([string]$id)) { 'live' } else { $mSrc } }   # price source of one item
 try { & (Join-Path $PSScriptRoot '..\setup\check-addon.ps1') -Settings $AhSettings -Quiet } catch { }   # one line, only when the addon needs action
 "All times are $tzTxt."
 switch ($mSrc) {
     'API'  { "MARKET PRICES: Battle.net API snapshot $(LocalT $apiT), $(Age $apiT) ($apiInfo)  [src=API]" }
     'game' { "MARKET PRICES: in-game market scan $(LocalT $mk['time']), $(Age $mk['time']) ($([int]$mk['listings']) listings)  [src=game]" }
+    'live' { "MARKET PRICES: no snapshot, only the in-game 'Refresh my items' for the items below  [src=live]" }
     default { "MARKET PRICES: none - only Auctionator minimums, no depth  [src=Auct]" }
 }
 if ($mk -and $mSrc -eq 'API') { "  (in-game market scan $(LocalT $mk['time']) is older, so not used for prices)" }
+if ($liveTs.Count) { "LIVE PRICES: in-game 'Refresh my items' $(LocalT $liveT), $(Age $liveT): $($liveTs.Count) item(s) newer than the snapshot use it ($liveNone not on the AH then)  [src=live]" }
 "FALLBACK for items missing from that snapshot: Auctionator prices from $(LocalT $db['pricesUpdated']), $(Age $db['pricesUpdated'])  [src=Auct, may be stale]"
 "Vendor-buy prices for reagents: Auctionator merchant cache  [src=vendor]"
 if (-not $db['chars']) { $db['chars'] = [ordered]@{} }   # market scan only, no character scanned yet
@@ -166,6 +182,7 @@ if ($MySales -or $Journal) {
 if ($Market) {
     foreach ($id in (($Market -join ',') -split ',')) { $id = $id.Trim(); $m = $mItems[$id]
         "== $(Name $id) ($id)"
+        if ($liveTs.ContainsKey($id)) { "  source: live refresh $(LocalT $liveTs[$id]), $(Age $liveTs[$id])$(if ($m -and $m['partial']) { ' (cheapest pages only)' })" }
         if ($m) { "  listings $([int]$m['n'])  qty $([int]$m['q'])  sellers $(if ($m['s']) { [int]$m['s'] } else { '?' })  min $(Fmt $m['min'])  p25 $(Fmt $m['p25'])  median $(Fmt $m['med'])"
                   "  ladder: " + (($m['ladder'] -split ',' | ForEach-Object { $p,$q = $_ -split ':'; "$(Fmt ([double]$p))x$q" }) -join '  ') }
         else { "  not on the AH in the last own scan" }
@@ -211,7 +228,7 @@ function FillUnit($id, $need) {   # average unit price to buy $need units walkin
     @{ unit = $sum / $need; short = $short; top = $last } }
 function BuyCost($id, $need = 1) { $id = [string]$id; $best = $null; $src = $null
     $m = $mItems[$id]; $it = $items[$id]
-    if ($m) { $f = FillUnit $id $need; $best = $f.unit; $src = $mSrc; $script:thin[$id] = $f.short }
+    if ($m) { $f = FillUnit $id $need; $best = $f.unit; $src = MSrc $id; $script:thin[$id] = $f.short }
     elseif ($it -and $null -ne $it['ah']) { $best = [double]$it['ah']; $src = 'Auct' }
     if ($it -and $it['vendorBuy'] -and ($null -eq $best -or [double]$it['vendorBuy'] -lt $best)) { $best = [double]$it['vendorBuy']; $src = 'vendor' }
     $script:costSrc[$id] = $src
@@ -237,7 +254,7 @@ function UnitCost($id, $need, $depth) {   # cheaper of buying and crafting
     if ($null -eq $b) { return $null }
     @{ cost = $b; make = $false; buy = $b } }
 function SellInfo($id) { $id = [string]$id; $m = $mItems[$id]
-    if ($m) { return @{ price = [double]$m['min']; med = [double]$m['med']; q = [int]$m['q']; n = [int]$m['n']; s = [int]$m['s']; src = $mSrc } }
+    if ($m) { return @{ price = [double]$m['min']; med = [double]$m['med']; q = [int]$m['q']; n = [int]$m['n']; s = [int]$m['s']; src = (MSrc $id) } }
     $it = $items[$id]; if ($it -and $null -ne $it['ah']) { return @{ price = [double]$it['ah']; med = $null; q = $null; n = $null; s = $null; src = 'Auct' } }
     $null }
 
@@ -384,7 +401,7 @@ if ($Plan) {
         $unit = $null; $src = ''; $note = @()
         if ($x.buy) { $f = FillUnit $id $x.buy; $vb = if (VendorSold $id) { [double]$items[$id]['vendorBuy'] } else { $null }
             if ($null -ne $vb -and ($null -eq $f -or $vb -le $f.unit)) { $unit = $vb; $src = 'vendor'; $vendL += "$(Name $id) x$($x.buy) ($(Fmt ($vb * $x.buy)))" }
-            elseif ($f) { $unit = $f.unit; $src = $mSrc; $ahL += "$(Name $id) x$($x.buy) up to $(Fmt $f.top)$(if ($f.short) { '?' })"
+            elseif ($f) { $unit = $f.unit; $src = MSrc $id; $ahL += "$(Name $id) x$($x.buy) up to $(Fmt $f.top)$(if ($f.short) { '?' })"
                 if ($f.short) { $note += 'thin: price tiers ran out, estimate' }
                 $lt = LowTxt $id $x.buy; if ($lt) { $note += "LOW $lt" } }
             else { $unit = BuyCost $id $x.buy; $src = 'Auct'; $ahL += "$(Name $id) x$($x.buy) (~$(Fmt $unit) stale)" }
@@ -454,7 +471,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
           $have = [int]$owned[$id]; $fit = [Math]::Floor($have / $q); $now = [Math]::Min($now, $fit)
           $vs = VendorSold $id; if (-not $vs) { $nowV = [Math]::Min($nowV, $fit) }
           if ($have -lt $q) { $buy += "$(Name $id) x$($q - $have)" + $(if ($vs) { '(v)' } else { '' }) }
-          if ($u -and -not $u.make -and $mSrc -and $script:costSrc[$id] -eq $mSrc -and $have -lt $q * $Batch) { $lt = LowTxt $id ($q * $Batch); if ($lt) { $lowTxt += $lt } } }
+          if ($u -and -not $u.make -and $mSrc -and $script:costSrc[$id] -in @($mSrc, 'live') -and $have -lt $q * $Batch) { $lt = LowTxt $id ($q * $Batch); if ($lt) { $lowTxt += $lt } } }
       $made = ([double]$r['minMade'] + [double]$r['maxMade']) / 2
       $si = if ($r['output']) { SellInfo ([string][int]$r['output']) } else { $null }
       $profit = if ($si -and -not $miss) { $si.price * $made * $AhKeep - $cost } else { $null }

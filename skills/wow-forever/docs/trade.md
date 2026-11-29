@@ -13,6 +13,7 @@ Scripts: `$q = "<skill>\scripts\query"`; `$c = "<skill>\scripts\collector"`.
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
 | Seller names | in-game **"Scan market"** with "Save seller names" ticked in the CraftAdvisor window (see reference.md) |
 | A price "right now", or no API key | in-game "Scan market" (optional) |
+| Live prices of the user's own crafts/reagents right before crafting or posting | in-game **"Refresh my items"** + Reload (optional; `src=live` in analyze, see reference.md) |
 
 - **Don't ask the user to scan the AH in game before an analysis.** Run `& "$c\fetch-ah.ps1"` first. It is instant and offline while the snapshot is < 1 h old, so running it before every analysis is fine. It writes files, so in plan mode skip it and say how old the snapshot is.
 - Do ask for "Scan professions" (CraftAdvisor window: minimap icon or `/ca`; or `/ca update`) when recipes or inventory are stale, or a character was never scanned. Open the bank first if it changed.

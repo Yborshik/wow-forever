@@ -38,6 +38,7 @@ CraftAdvisorDB = {
                              ladder = "price:qty,price:qty,...",   -- first 8 price levels
                              sellers? = "name:qty:minUnit:listings,..." } },   -- top 10 by qty, only with tracking
       sellers? = { [name] = { listings, qty, value (listed copper), items } } },   -- only with tracking
+    live? = { time, items = { [itemID] = { t, name, n, q, s, min, p25, med, ladder, partial? } | { t, name, none } } },  -- "Refresh my items"
     -- (before 1.3: history / sellerHistory lived here; the addon deletes them on load, the archive below replaces them)
   },
   mySales = { { kind, item, qty, price, net, cut, id?, t, exp, char } },   -- own AH mails, see "Own AH results"
@@ -55,9 +56,15 @@ All money values are in copper (1g = 10000c). `ah` is Auctionator's latest price
 
 ## In-game market scan (Forever has the modern AH)
 - `C_AuctionHouse.ReplicateItems()` returns **every listing at once**. The server allows it once per 15 min.
-- CraftAdvisor reads the replicate list on `REPLICATE_ITEM_LIST_UPDATE`, so it gets data from **Auctionator's full scan as well** as from its own `/ca scan` (run at an open AH). The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
+- CraftAdvisor reads the replicate list on `REPLICATE_ITEM_LIST_UPDATE`, so it gets data from its own `/ca scan` (run at an open AH) and from **Auctionator's Full Scan, but only in Auctionator's replicate mode** (Auctionator options → Advanced → "Use alternate slower scan mode", setting `replicate_scan_3`, default off). Auctionator's default Full Scan is a browse query (min price + qty per item) that CraftAdvisor does not see. Any other addon's `ReplicateItems()` is read too (e.g. **Blackthornes Tradeskills "Auto Scan"** runs one on every AH visit); `market.latest.by` = CraftAdvisor | Auctionator | Blackthornes | another addon. The 15-min limit is per player, so such a scan also starts the "Scan market" cooldown. The AH must stay open until "market scan saved" is printed. After that a Reload popup appears.
 - Prefer `market.latest` over `items[].ah`: it has depth (q, n, s) and median, so outliers can be spotted. `items[].ah` is just Auctionator's last minimum.
 - One scan of the whole AH (~7000 items) is ~1.7 MB in `CraftAdvisor.lua` (~2x with seller names). So the addon keeps only `scansToKeep` scans (`latest` + `older`, the buffer covers scans made without a Reload in between), and the scripts archive them.
+
+### Refresh my items (live per-item prices)
+- CraftAdvisor window → **"Refresh my items"** (or `/ca refresh`), at an open AH. One click = one pass of `C_AuctionHouse.SendSearchQuery` per item, like Auctionator's shopping list: no 15-min limit, but paced (>= 1.5 s between requests, 10 s pause after `AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED`) because the request channel is shared with the player and other addons; about 2 s per item. The progress bar text says what it waits for (item info, pacing, "AH busy", "too fast" pause, answer). Clicking again stops it. It never repeats by itself.
+- Items: own auctions (`QueryOwnedAuctions`) plus outputs and reagents of every scanned character's recipes; items with a known `vendorBuy` and bind-on-pickup items are skipped.
+- Stored in `market.live = { time, items = { [itemID] = { t, name, n, q, s, min, p25, med, ladder, partial? } | { t, name, none = true } } }`. Same fields as a scan item; `n` = result rows (commodities: price rows, not single auctions, so n is much smaller than in a full scan; gear: about one row per auction), `s` = approximate seller count (from the owners the AH lists per row; not comparable with a scan), non-commodity `buyoutAmount` is per unit (1.4.2 divided it by quantity: ignore its gear prices), `partial` = only the cheapest result pages loaded (q is still the server total), `none` = not on the AH at time `t`. Entries older than 3 days are dropped on the next refresh.
+- `analyze.ps1` overlays an item's live entry on the snapshot (API or game scan) when `t` is newer: it prints a `LIVE PRICES:` header line, such items get `src=live`, and `none` removes the item (so it falls back to the Auctionator price and is flagged not-listed-now). `-Market` prints `source: live refresh <time>`. History/trends still come from the snapshots.
 
 ### Game scan archive
 `archive-scans.ps1` (every `ah-watch` cycle) and `analyze.ps1` (every start) copy each scan still in the file into `dataDir\game-scans\`, once per scan time (`archived.txt`):

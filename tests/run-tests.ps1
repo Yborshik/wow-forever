@@ -224,6 +224,21 @@ CraftAdvisorDB = {
     CheckMatch 'analyze -Market shows the archived history' $out '(?s)game scan history.*1s00c.*1s10c'
     $out = Run 'query\analyze.ps1' @('-File', $sv, '-AhSettings', $settings, '-Seller', 'Bob')
     CheckMatch 'analyze -Seller shows the archived seller history' $out '(?s)history from archived game scans.*\s2\s+7\s+7s00c\s+1'
+
+    # ------------------------------------------------------------------ live per-item refresh (market.live)
+    Write-Host 'analyze.ps1 (Refresh my items overlay)'
+    # API snapshot is at $now: 1001 live is newer (used), 1002 live is older (ignored), 2001 live says not listed
+    $tNew = $now + 60; $tOld = $now - 100
+    $live = "[`"live`"] = { [`"time`"] = $tNew, [`"items`"] = { " +
+        "[1001] = { [`"t`"] = $tNew, [`"n`"] = 1, [`"q`"] = 4, [`"s`"] = 1, [`"min`"] = 95, [`"p25`"] = 95, [`"med`"] = 95, [`"ladder`"] = `"95:4`", }, " +
+        "[1002] = { [`"t`"] = $tOld, [`"n`"] = 1, [`"q`"] = 1, [`"s`"] = 1, [`"min`"] = 1, [`"p25`"] = 1, [`"med`"] = 1, [`"ladder`"] = `"1:1`", }, " +
+        "[2001] = { [`"t`"] = $tNew, [`"none`"] = true, }, }, },"
+    "CraftAdvisorDB = {`n[`"market`"] = { [`"latest`"] = $(Scan $tB 110 $true), $live },`n}" | Set-Content $sv -Encoding ASCII
+    $out = Run 'query\analyze.ps1' @('-File', $sv, '-AhSettings', $settings, '-Market', '1001,1002,2001')
+    CheckMatch 'live: header names the refresh' $out 'LIVE PRICES: .* 2 item\(s\) newer than the snapshot use it \(1 not on the AH then\)'
+    CheckMatch 'live: newer live entry replaces the snapshot' $out '(?s)\(1001\)\s+source: live refresh[^\n]*\s+listings 1  qty 4  sellers 1  min 95c'
+    CheckMatch 'live: older live entry is ignored' $out '(?s)\(1002\)\s+listings 1  qty 10'
+    CheckMatch 'live: not listed now removes the snapshot price' $out '(?s)\(2001\)\s+source: live refresh[^\n]*\s+not on the AH'
 }
 finally { Write-Host "TMP=$tmp"; if (-not $env:WF_KEEP) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 
