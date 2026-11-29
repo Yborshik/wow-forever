@@ -9,7 +9,7 @@ Scripts: `$q = "<skill>\scripts\query"`; `$c = "<skill>\scripts\collector"`.
 
 | Need | Source |
 |---|---|
-| Prices, depth, history | **Battle.net API** (`fetch-ah.ps1` / the user's `ah-watch`): the primary source, updated hourly at about :22 UTC |
+| Prices, depth, history | **Battle.net API** (`fetch-ah.ps1` / the user's `ah-watch`): the primary source, updated hourly at about :22 UTC. With `dataSource = cloud` the same data comes from the cloud job, a few minutes later; the commands don't change |
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
 | Seller names | in-game **"Scan market"** with "Save seller names" ticked in the CraftAdvisor window (see reference.md) |
 | A price "right now", or no API key | in-game "Scan market" (optional) |

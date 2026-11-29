@@ -88,6 +88,25 @@ Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE
   - `fetch.log`, `state.json` (last-modified per endpoint) and `sales-state.json`;
   - `items.json`: the item name index (below).
 
+## Cloud data source (`dataSource`, built 2026-11-29)
+
+`settings.json` → `dataSource`: `local` (default: this PC calls the Battle.net API, as above) or `cloud` (ready-made data, no API key).
+- **Cloud side:** the public repo `github.com/Yborshik/wow-forever-data` runs the workflow `collect.yml` (Windows runner, cron `27,52 * * * *`, plus manual "Run workflow"). It checks out this plugin repo (`main`) and runs `collector\cloud-ci.ps1`:
+  1. restore: `cloud-sync.ps1 -Collector`, which also restores `state.json`, `sales-state.json` and the newest raw file per endpoint, so diff-ah can compare with the previous snapshot;
+  2. `fetch-ah.ps1`;
+  3. `cloud-publish.ps1`.
+  The API credentials are the repo secret `BNET_API` (the whole `.bnet-api.json`). It collects one auction house: `cloud.house` (113, EU).
+- **Release `ah-latest`:** `manifest.json` (`{v, house, region, snapshotUnix, snapshotUtc, published, files: [{p, a, h, n, c}]}`: path, asset name, sha256 of the file as stored, size, `c=1` = collector-only) + one gzipped asset per file (`history.hourly.2026-11-29.csv.gz`, ...). Publish uploads only changed files, `manifest.json` last, and deletes assets no longer listed. Download URL: `https://github.com/<repo>/releases/download/<tag>/<asset>`. GitHub answers 404 when the request has no `Accept` header.
+- **Client** (`cloud-sync.ps1`; `fetch-ah.ps1` hands over to it when `dataSource = cloud`, so ah-watch, `analyze -Refresh` and trade.md's "run fetch-ah first" work unchanged):
+  - skips the network while `latest.json` is < 1 h old;
+  - downloads only files whose hash differs from `cloud-state.json`, checks each hash, retries while the job is replacing an asset, and writes `latest.json` last;
+  - deletes files the cloud dropped, but only ones it got from the cloud;
+  - `items.json`: keeps local names the cloud index lacks (in-game names), then runs `ah.ps1 index`, which makes no API calls in cloud mode, only adds names seen in game.
+  - Never touches `game-scans\`, `raw\` or the CraftAdvisor data. A full first sync is about 2 MB and 3 s.
+- ah-watch in cloud mode syncs at `cloud.syncMinute` (40) instead of `fetchMinute`, and retries every `retryMinutes` while the snapshot is > 62 min old. GitHub cron runs can be 5-15 min late.
+- **Delays:** Blizzard publishes at about :22 UTC; the cloud copy is ready a few minutes after the job runs (:27 or :52 + runner start, about 1-2 min).
+- **Other houses/regions:** use `local`, or fork the data repo, set its own `BNET_API` secret and point `cloud.repo` / `cloud.house` at it.
+
 ## Item index (`items.json`)
 
 About 2 MB of static item data, **not AH prices** (those are in `latest.json` and `history\`). It holds ~19.6k items with `n` name, `q` quality, `c/s` class/subclass, `lvl`, `src`, `sell` (what a vendor pays the player: the price floor, used by `deals`) and `buy`.

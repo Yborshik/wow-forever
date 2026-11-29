@@ -31,6 +31,16 @@ function Get-WfSettings([string]$Path) {
     $cfg
 }
 
+# Snapshot time (unix) of dataDir\latest.json, 0 when there is none. Reads only the header (the file is ~1 MB).
+function Get-WfSnapshotUnix([string]$DataDir) {
+    $p = Join-Path $DataDir 'latest.json'
+    if (-not (Test-Path $p)) { return 0 }
+    $sr = New-Object IO.StreamReader($p)
+    try { $buf = New-Object char[] 400; $n = $sr.Read($buf, 0, 400); $head = New-Object string($buf, 0, $n) } finally { $sr.Dispose() }
+    $m = [regex]::Match($head, '"snapshotUnix":\s*(\d+)')
+    if ($m.Success) { [long]$m.Groups[1].Value } else { 0 }
+}
+
 # One writer at a time for the collector (ah-watch and an "analyze -Refresh" can start fetch-ah together,
 # and both would append the same snapshot to history and sales). Named mutex, per Windows session;
 # re-entrant for the same thread, so fetch-ah -> diff-ah in one process is fine. Released when the process

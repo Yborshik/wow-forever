@@ -19,6 +19,13 @@ function Write-Log($msg) {
 
 # ---------- settings ----------
 $cfg = Get-WfSettings $Settings
+# dataSource = cloud: the data comes ready-made from the cloud job, not from the API (ah-watch and
+# "analyze -Refresh" call this script either way)
+if ($cfg.dataSource -eq 'cloud') {
+    $global:LASTEXITCODE = 0
+    & (Join-Path $PSScriptRoot 'cloud-sync.ps1') -Settings $Settings -Force:$Force
+    exit [int]$LASTEXITCODE
+}
 # one collector run at a time (ah-watch + "analyze -Refresh"); a waiting run then sees the fresh snapshot
 # and skips. Released when this process ends.
 $lock = Enter-WfLock

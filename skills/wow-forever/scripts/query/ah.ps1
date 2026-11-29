@@ -105,10 +105,14 @@ function Get-SnapshotAt([long]$target) {
 
 # ---------------- index ----------------
 function Update-Index {
-    $api = Get-BnetApi $cfg
-    $tok = Get-BnetToken $api
-    $hdr = @{ Authorization = "Bearer $tok" }
-    $ns = $api.namespace -replace '^dynamic-', 'static-'
+    # dataSource = cloud: items.json comes from the cloud job (cloud-sync.ps1); only add names seen in game
+    $useApi = $cfg.dataSource -ne 'cloud'
+    if ($useApi) {
+        $api = Get-BnetApi $cfg
+        $tok = Get-BnetToken $api
+        $hdr = @{ Authorization = "Bearer $tok" }
+        $ns = $api.namespace -replace '^dynamic-', 'static-'
+    }
     $idx = Get-Index
     # ids we care about: everything in the latest snapshot + CraftAdvisor items
     $need = New-Object System.Collections.Generic.HashSet[int]
@@ -151,10 +155,13 @@ function Update-Index {
     }
     $m0 = Get-Missing
     Write-Output "index: $($idx.Count) known, $($m0.Count) needed ids without a name"
-    $a1 = Search-Ranges $ns 'forever' $m0
-    $a2 = Search-Ranges ($ns -replace 'forever', 'classic1x') 'classic' (Get-Missing)
-    # some items are missing from the search index but answer a direct lookup
-    $a2b = 0; $direct = Get-Missing; $k = 0
+    $a1 = 0; $a2 = 0; $a2b = 0; $direct = @(); $k = 0
+    if ($useApi) {
+        $a1 = Search-Ranges $ns 'forever' $m0
+        $a2 = Search-Ranges ($ns -replace 'forever', 'classic1x') 'classic' (Get-Missing)
+        # some items are missing from the search index but answer a direct lookup
+        $direct = Get-Missing
+    }
     foreach ($id in $direct) {
         $k++; if ($k % 50 -eq 0) { Write-Progress -Activity 'item index (direct lookups)' -Status "$k / $($direct.Count)" -PercentComplete (100 * $k / $direct.Count) }
         foreach ($pair2 in @(@($ns, 'forever'), @(($ns -replace 'forever', 'classic1x'), 'classic'))) {
@@ -181,7 +188,7 @@ function Update-Index {
         }
     }
     $left = Get-Missing
-    foreach ($id in $left) { $idx[[string]$id] = [ordered]@{ n = $null; miss = 1 } }
+    if ($useApi) { foreach ($id in $left) { $idx[[string]$id] = [ordered]@{ n = $null; miss = 1 } } }
     $idx | ConvertTo-Json -Depth 3 -Compress | Set-Content $indexPath -Encoding UTF8
     Write-Output "index: named $a1 from Forever API, $a2 from Classic API, $a3 from game data; $($left.Count) still unknown (new Forever items - names appear after an in-game 'Scan market')"
 }

@@ -11,7 +11,10 @@ try { $Host.UI.RawUI.WindowTitle = 'WoW Forever AH watcher' } catch {}
 
 function Read-Settings {
     $c = Get-WfSettings $Settings
-    [pscustomobject]@{ DataDir = $c.dataDir; Minute = [int]$c.fetchMinute; Retry = [int]$c.retryMinutes }
+    $cloud = $c.dataSource -eq 'cloud'
+    # cloud: the job publishes some minutes after the API snapshot (~:22 UTC), so sync later in the hour
+    [pscustomobject]@{ DataDir = $c.dataDir; Cloud = $cloud; Minute = $(if ($cloud) { [int]$c.cloud.syncMinute } else { [int]$c.fetchMinute }); Retry = [int]$c.retryMinutes
+        Source = $(if ($cloud) { "cloud ($($c.cloud.repo), house $($c.cloud.house))" } else { 'Battle.net API (this PC)' }) }
 }
 # The launcher next to settings.json points at the skill version that ran setup last.
 # If that is not this copy, a newer version was installed while this window kept running.
@@ -26,15 +29,6 @@ function Test-Launcher {
         if ($t -ne $me) { Write-Host ''; Write-Host "   another skill version is installed at $t - close this window and start ah-watch again to use it" -ForegroundColor Yellow }
     } catch { }
 }
-function Get-SnapshotUnix($dataDir) {
-    $p = Join-Path $dataDir 'latest.json'
-    if (-not (Test-Path $p)) { return 0 }
-    # read only the header, the file is ~1 MB
-    $txt = [IO.File]::ReadAllText($p)
-    $head = $txt.Substring(0, [Math]::Min(300, $txt.Length))
-    $m = [regex]::Match($head, '"snapshotUnix":(\d+)')
-    if ($m.Success) { [long]$m.Groups[1].Value } else { 0 }
-}
 function Get-NextRun($minute) {
     $now = Get-Date
     $t = $now.Date.AddHours($now.Hour).AddMinutes($minute)
@@ -43,7 +37,7 @@ function Get-NextRun($minute) {
 }
 function Invoke-Fetch {
     Write-Host ''
-    Write-Host ("[{0:HH:mm:ss}] fetching..." -f (Get-Date)) -ForegroundColor Cyan
+    Write-Host ("[{0:HH:mm:ss}] $(if ($s.Cloud) { 'syncing from the cloud...' } else { 'fetching...' })" -f (Get-Date)) -ForegroundColor Cyan
     $ErrorActionPreference = 'Continue'   # PS 5.1: redirected stderr of a child process must not throw here
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $fetch -Settings $Settings 2>&1
     $ok = $LASTEXITCODE -eq 0
@@ -65,6 +59,7 @@ Write-Host 'WoW Forever AH watcher' -ForegroundColor Green
 Write-Host "settings: $Settings"
 $s = Read-Settings
 Write-Host "data:     $($s.DataDir)"
+Write-Host "source:   $($s.Source)"
 Write-Host "schedule: every hour at :$('{0:00}' -f $s.Minute), retry every $($s.Retry) min if the snapshot is late"
 
 $errors = 0
@@ -75,10 +70,10 @@ while ($true) {
         $arch = @(& (Join-Path $PSScriptRoot 'archive-scans.ps1') -Settings $Settings | Where-Object { $_ -like 'game scan archived*' })
         foreach ($a in $arch) { Write-Host ''; Write-Host "   $a" -ForegroundColor Green }
     } catch { Write-Host "   game scan archive failed: $_" -ForegroundColor Red }
-    $before = Get-SnapshotUnix $s.DataDir
+    $before = Get-WfSnapshotUnix $s.DataDir
     $ok = $false
     try { $ok = Invoke-Fetch } catch { Write-Host "   $_" -ForegroundColor Red }
-    $after = Get-SnapshotUnix $s.DataDir
+    $after = Get-WfSnapshotUnix $s.DataDir
     $next = Get-NextRun $s.Minute
 
     if (-not $ok) {

@@ -32,7 +32,8 @@ craft.cmd                     Setup puts craft.cmd and an ah-watch.cmd stub into
 addon\CraftAdvisor\           in-game addon source (deploy: setup.ps1 -AddonOnly)
 scripts\setup\                setup.ps1, find-house.ps1, check-addon.ps1, settings.template.json
 scripts\collector\            fetch-ah.ps1 (one AH download), diff-ah.ps1 (sales estimate), ah-watch.ps1 (hourly loop),
-                              archive-scans.ps1 (in-game market scans -> files)
+                              archive-scans.ps1 (in-game market scans -> files),
+                              cloud-sync.ps1 / cloud-publish.ps1 / cloud-ci.ps1 (dataSource = cloud, see reference.md)
 scripts\query\                ah.ps1 (AH queries), analyze.ps1 (craft profit)
 scripts\lib\                  common.ps1 (helpers every script dot-sources)
 docs\                         sub-skills

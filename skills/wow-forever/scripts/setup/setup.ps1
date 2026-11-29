@@ -5,9 +5,12 @@
 #          Never prompts. Ends with a "SETUP SUMMARY" block of key=value lines. Exit code 0 = core setup OK,
 #          2 = game folder not found (ask the user for it, rerun with -WowPath), 1 = other error.
 #          The API secret is never handled by the agent: tell the user to run setup.cmd -ApiOnly themselves.
+#          -DataSource cloud|local   where AH data comes from (settings dataSource); interactive runs ask, agents pass it
+#                       (default: keep the current setting). cloud = ready data from the cloud job, no API key.
 # Other:   -AddonOnly   just (re)install the CraftAdvisor addon + sync its config
 #          -ApiOnly     only the Battle.net API key step (interactive, for the human)
-param([string]$WowPath, [switch]$AddonOnly, [switch]$ApiOnly, [switch]$NonInteractive, [switch]$SkipApi)
+param([string]$WowPath, [switch]$AddonOnly, [switch]$ApiOnly, [switch]$NonInteractive, [switch]$SkipApi,
+      [ValidateSet('cloud', 'local')][string]$DataSource)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot                                   # scripts\setup
 $skill = (Resolve-Path (Join-Path $here '..\..')).Path  # skill root (addon\, *.cmd)
@@ -161,10 +164,33 @@ foreach ($dep in 'Auctionator', 'Mastercraft') {
     $summary[$dep.ToLower()] = if ($ok) { 'found' } else { 'missing (CurseForge)' }
 }
 
-# ---------- 4. Battle.net API ----------
-if ($SkipApi) { $summary.api = 'skipped' } else { Invoke-ApiStep }
+# ---------- 4. where AH data comes from ----------
+Write-Step 'Auction house data source'
+$cfgNow = Get-WfSettings $settingsPath
+$curSource = if ($settingsText -match '"dataSource"\s*:\s*"(\w+)"') { $Matches[1] } else { $null }
+if (-not $DataSource -and $interactive -and -not $curSource) {
+    Write-Host "   1. cloud - ready hourly data for $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house), collected on GitHub ($($cfgNow.cloud.repo)). No API key."
+    Write-Host '   2. local - this PC downloads it from the Battle.net API (your own free API key; any auction house).'
+    $ans = Read-Host '   Choose 1 or 2 [1]'
+    $DataSource = if ($ans -eq '2') { 'local' } else { 'cloud' }
+}
+if (-not $DataSource) { $DataSource = if ($curSource) { $curSource } else { 'local' } }
+if ($settingsText -match '"dataSource"\s*:') { $settingsText = $settingsText -replace '"dataSource"\s*:\s*"[^"]*"', "`"dataSource`": `"$DataSource`"" }
+else { $settingsText = $settingsText -replace '("wowPath":\s*"[^"]*",)', "`$1`r`n  `"dataSource`": `"$DataSource`"," }
+[IO.File]::WriteAllText($settingsPath, $settingsText, (New-Object Text.UTF8Encoding($false)))
+$summary.dataSource = $DataSource
+if ($DataSource -eq 'cloud') {
+    Write-Ok "cloud: $($cfgNow.cloud.repo), $($cfgNow.cloud.region) auction house $($cfgNow.cloud.house) (settings.json: dataSource / cloud)"
+    if (Test-Path $apiPath) {
+        $h = (Get-Content $apiPath -Raw | ConvertFrom-Json).house
+        if ($h -and [int]$h -ne 0 -and [int]$h -ne [int]$cfgNow.cloud.house) { Write-Warn2 "your API key file says auction house $h, the cloud collects $($cfgNow.cloud.house) - use dataSource local"; $summary.cloudHouseMismatch = $h }
+    }
+    $summary.api = 'not-needed (cloud)'
+}
+# ---------- 5. Battle.net API ----------
+elseif ($SkipApi) { $summary.api = 'skipped' } else { Invoke-ApiStep }
 
-# ---------- 5. personal profile for Claude ----------
+# ---------- 6. personal profile for Claude ----------
 Write-Step 'Profile for Claude'
 $profilePath = Join-Path $home2 'profile.md'
 $accounts = Get-ChildItem (Join-Path $WowPath 'WTF\Account') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'SavedVariables' }
@@ -194,7 +220,8 @@ Write-Step 'Next steps'
 $next = New-Object System.Collections.Generic.List[string]
 if ($summary.addon -like 'installed-new*' -or $summary.addon -like '*new files*') { $next.Add('restart the game client so it loads CraftAdvisor') } else { $next.Add('/reload in game') }
 $next.Add('in game at the auction house: Scan professions (and Scan market once), then Reload')
-if ($summary.api -eq 'missing') { $next.Add('optional: human runs setup.cmd -ApiOnly to add a Battle.net API key') }
+if ($DataSource -eq 'cloud') { $next.Add("AH data: run scripts\collector\fetch-ah.ps1 once (syncs from the cloud, a few seconds); hourly updates: start $launcher (humans double-click it; agents: Start-Process it in its own window when asked, never inline), or just run fetch-ah / analyze -Refresh before an analysis") }
+elseif ($summary.api -eq 'missing') { $next.Add('optional: human runs setup.cmd -ApiOnly to add a Battle.net API key (or rerun setup with -DataSource cloud for EU auction house 113)') }
 elseif ($summary.house -eq 'unset') { $next.Add('after an in-game Scan market + Reload: scripts\setup\find-house.ps1 -Save') }
 if ($summary.api -eq 'ok' -and $summary.house -ne 'unset') { $next.Add("hourly prices: start $launcher (humans double-click it; agents: Start-Process it in its own window when asked, never inline)") }
 foreach ($n in $next) { Write-Host "   - $n" }

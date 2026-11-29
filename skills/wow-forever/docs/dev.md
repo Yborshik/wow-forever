@@ -16,6 +16,8 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 | `scripts\collector\fetch-ah.ps1` | one download of the Battle.net AH snapshot, plus summary, history and the item index (calls `scripts\query\ah.ps1 index`) |
 | `scripts\collector\diff-ah.ps1` | sales estimate: diffs consecutive raw snapshots by auction id into `history\sales\` (called by fetch-ah; catches up by itself; `-Rebuild`) |
 | `scripts\collector\archive-scans.ps1` | copies the in-game market scans held by the addon into `dataDir\game-scans\` (see reference.md "Game scan archive"); cheap when the game file hasn't changed |
+| `scripts\collector\cloud-sync.ps1` | `dataSource = cloud`: downloads the cloud job's data from the GitHub release (fetch-ah hands over to it); `-Collector` restores the collector state (cloud job) |
+| `scripts\collector\cloud-publish.ps1` / `cloud-ci.ps1` | cloud job side: publish `dataDir` as release assets (gh CLI) / one run of the job (restore, fetch, publish); workflow in the `wow-forever-data` repo. A change here is live in the cloud at the next run, because the workflow uses `main` |
 | `ah-watch.cmd` → `scripts\collector\ah-watch.ps1` | console app that runs `fetch-ah` every hour (and `archive-scans`) |
 | `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`) |
 | `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`) |
