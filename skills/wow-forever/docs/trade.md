@@ -58,7 +58,7 @@ This is normally enough. Use `ah.ps1` only for follow-ups.
 | `find <text>` | item ids by name, listed items first |
 | `price <items>` | min/p25/med, qty, lots, change vs 1 h and 24 h, vendor sell (`*` = Classic data) |
 | `history <item> [-Days N]` | the trend of one item |
-| `lots <item> [-Top N]` | individual auctions in the newest raw snapshot (time left, undercut tiers) |
+| `lots <item> [-Top N]` | individual auctions in the newest raw snapshot (time left, undercut tiers); with `dataSource = cloud` there are no fresh raw files, so it prints the current snapshot's price tiers instead |
 | `sales <item> [-Days N]` | **does it actually sell?** per snapshot: sold (≈), avg sold price, certain, cancelled, ended (expired or sold), posted |
 | `sales [-Hours 24] [-Class text]` | items with the most estimated sales by value (what really moves) |
 | `movers [-Hours 24] [-MinValue copper]` | biggest p25 moves among markets worth ≥ MinValue with ≥ 5 lots |

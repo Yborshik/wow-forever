@@ -3,6 +3,19 @@
 
 $id = (Resolve-Item ($Args2 -join ' '))[0]
 $rawDir = Join-Path $dataDir 'raw'
+# Raw files exist only in local mode (dataSource = cloud syncs summary + history, not raw), so the newest raw file can be
+# far older than latest.json. Then show the price tiers of the current snapshot instead of stale individual auctions.
+$lat = Get-Latest; $latKey = ([string]$lat.snapshotUtc).Substring(0, 16).Replace(':', '-')   # 2026-11-29T19-23
+$newestRaw = Get-ChildItem $rawDir -Filter '*Z_*.json.gz' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+if (-not $newestRaw -or $newestRaw.Name.Substring(0, 16) -lt $latKey) {
+    $m = Get-Mkt $id
+    $why = if ($newestRaw) { "newest raw file is $($newestRaw.Name.Substring(0, 16))Z, older than the snapshot" } else { 'no raw files' }
+    "$(Name $id) ($id): individual auctions not available ($why; raw files are kept only with dataSource = local)."
+    if (-not $m) { "Not listed in the snapshot $($lat.snapshotUtc)."; return }
+    "Price tiers from the snapshot $($lat.snapshotUtc) (cheapest $(@(([string]$m.ladder) -split ',').Count) tiers; $($m.n) lots, $($m.q) units in all):"
+    @(([string]$m.ladder) -split ',') | Select-Object -First $Top | ForEach-Object { $pq = $_ -split ':'; [pscustomobject]@{ unit = Fmt ([double]$pq[0]); qty = $pq[1] } } | Out-Rows
+    return
+}
 $rows = New-Object System.Collections.Generic.List[object]; $snap = ''
 foreach ($ep in 'commodities', 'items') {
     $f = Get-ChildItem $rawDir -Filter "*Z_$ep.json.gz" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1

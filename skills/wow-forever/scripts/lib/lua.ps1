@@ -33,6 +33,7 @@ public static class WfLua {
                 case 't': sb.Append('\t'); break;
                 case 'r': sb.Append('\r'); break;
                 case '\n': sb.Append('\n'); break;
+                case '\r': if (i < s.Length && s[i] == '\n') i++; sb.Append('\n'); break;   // CRLF after a backslash = one newline, as in Lua
                 default:
                     if (char.IsDigit(n)) {   // \ddd decimal byte
                         int v = n - '0', k = 1;

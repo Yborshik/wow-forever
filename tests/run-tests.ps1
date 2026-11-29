@@ -249,9 +249,9 @@ ns.SKILLUP = {
     CheckMatch 'profit uses what buyers really paid, the asking price stays in sell' $row '\s3s30c\s+10s00c\s+1s45c\s+44\s'
     CheckMatch 'the gap is flagged' $row 'ASK>SOLD\(5s00c\)'
     CheckMatch 'worth learning: a grey recipe that earns, compared with the known ones' $out '(?m)^\s+Test Gizmo\s+trainer \(fee not known\)\s+30c\s+4s45c\s.*BEATS every known recipe'
-    Check 'legend is printed by default' (@($out | Where-Object { $_ -like 'Columns: cost*' }).Count) 1
+    Check 'legend is printed by default' (@($out | Where-Object { $_ -like 'Columns: *' }).Count) 1
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
-    Check '-NoLegend hides it' (@($out | Where-Object { $_ -like 'Columns: cost*' }).Count) 0
+    Check '-NoLegend hides it' (@($out | Where-Object { $_ -like 'Columns: *' }).Count) 0
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn', '-Target', '30', '-Brief')
     CheckMatch 'learn -Brief keeps the route' $out '(?s)ROUTE:.*Test Gadget'
     Check 'learn -Brief drops the long list' (@($out | Where-Object { $_ -like '*RECIPES YOU CAN STILL LEARN*' }).Count) 0
