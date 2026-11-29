@@ -198,6 +198,41 @@ CraftAdvisorDB = {
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Plan', 'Nope:1')
     CheckMatch 'plan: unknown recipe is one ERROR line' $out "ERROR: 'Nope': no such recipe"
 
+    # ------------------------------------------------------------------ analyze.ps1 -Learn (Mastercraft catalog)
+    Write-Host 'analyze.ps1 (skill-up route, -Learn)'
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn')
+    CheckMatch 'learn: no Mastercraft = one ERROR line' $out 'ERROR: Mastercraft recipe data not found'
+    $mcDir = Join-Path $wow 'Interface\AddOns\Mastercraft'; New-Item -ItemType Directory -Force -Path $mcDir | Out-Null
+    # Widget (known): orange to 15, then yellow/green to grey 25; it earns, so it is used while its chance is >= 30% (up to 22).
+    # Gadget: learn at 12 from a Horde vendor for 5s, orange to 30; Spec needs a specialization and is never offered.
+    @'
+local ADDON, ns = ...
+ns.RECIPE_INFO = {
+    ["Testing"] = {
+        ["Test Widget"] = { s = 1, t = "trainer", w = "Trainer", i = 500, o = 2001, r = "1001:2,1002:1" },
+        ["Test Gadget"] = { s = 12, t = "vendor", w = "Vendor: Vic (H) - 5s", i = 501, d = "Sold by Vic (H) - Orgrimmar - limited stock\nCosts 5s", p = 3001, o = 2002, r = "1002:1" },
+        ["Test Spec"] = { s = 11, t = "vendor", w = "Vendor: Zed - 1s - needs Fancy Testing", i = 502, d = "Sold by Zed - Nowhere\nCosts 1s", p = 3002, o = 2003, r = "1002:1" },
+    },
+}
+'@ | Set-Content (Join-Path $mcDir 'RecipeData.lua') -Encoding ASCII
+    @'
+local ADDON, ns = ...
+ns.SKILLUP = {
+    [500] = { 1, 15, 20, 25 },
+    [501] = { 12, 30, 35, 40 },
+    [502] = { 11, 30, 35, 40 },
+}
+'@ | Set-Content (Join-Path $mcDir 'SkillUpData.lua') -Encoding ASCII
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn', '-Target', '30')
+    # sales data says Widget sold 0 in 24 h: the AH takes 2 crafts, after that it is priced at the vendor (5c) and Gadget is cheaper
+    CheckMatch 'learn: known recipe only while the AH absorbs it' $out '(?m)^\s+10-12\s+Test Widget\s+orange\s+2\s+-12s40c\s'
+    CheckMatch 'learn: then the recipe to buy, with vendor and place' $out '(?m)^\s+12-30\s+Test Gadget\s+orange\s.*learn at 12: vendor 5s00c: Vic, Orgrimmar'
+    CheckMatch 'learn: recipe that fills a gap is marked needed' $out '(?m)^\s+Test Gadget\s+12\s.*needed: nothing else covers its levels'
+    Check 'learn: specialization recipe is never offered' (@($out | Where-Object { $_ -match 'Test Spec' }).Count) 0
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
+    CheckMatch 'skill-up: chance and colour changes from the catalog' $out '(?m)^\s+Test Widget\s+optimal\s+100%\s.*yellow@15 green@20 grey@25'
+    CheckMatch 'skill-up: TIP names the recipe to get' $out 'TIP: get Test Gadget \(learn at 12; vendor 5s00c: Vic, Orgrimmar\)'
+
     # ------------------------------------------------------------------ archive-scans.ps1
     Write-Host 'archive-scans.ps1 (in-game market scans -> files)'
     $svDir = Join-Path $wow 'WTF\Account\TEST\SavedVariables'; New-Item -ItemType Directory -Force -Path $svDir | Out-Null

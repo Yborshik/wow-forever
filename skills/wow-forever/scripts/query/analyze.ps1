@@ -10,8 +10,11 @@
 #   -All: also list losing recipes in full (by default they are collapsed into one line).
 #   -MySales [-Days N]: own AH activity per item: posted, sold (avg price), expired, cancelled, bought, deposits.
 #   -Journal [-Days N] [-Top N]: the same events one by one, newest first (incl. gold/items taken from mail).
+#   -Learn [-Char Name] [-Prof text] [-Target N]: levelling route to skill N (default the profession's max) with known recipes
+#      plus recipes still to learn (trainer, vendor, patterns on the AH), from the Mastercraft recipe catalog.
 param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string]$Seller, [int]$Top = 25, [int]$Batch = 1,
       [string[]]$Plan, [switch]$Refresh, [switch]$All, [switch]$MySales, [switch]$Journal, [int]$Days = 30,
+      [switch]$Learn, [string]$Prof, [int]$Target,
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 $ErrorActionPreference = 'Stop'   # a failed read must stop the report, not print numbers from partial data
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, $AhKeep
@@ -46,9 +49,16 @@ function Get-ScanHistory([string]$kind, [string]$key) {
         Select-String -SimpleMatch ",$key," -Encoding UTF8 | ForEach-Object { $f = $_.Line -split ','; if ($f[1] -ceq $key) { , $f } }
 }
 
+$script:idx = $null   # items.json (static item index), loaded on first need
+function Idx($id) {
+    if ($null -eq $script:idx) { $script:idx = @{}
+        $ip = if ($ahData) { Join-Path $ahData 'items.json' } else { $null }
+        if ($ip -and (Test-Path $ip)) { try { (Get-Content $ip -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $script:idx[$_.Name] = $_.Value } } catch { } } }
+    $script:idx[[string]$id] }
 function Name($id) { $id = [string]$id
     if ($items[$id] -and $items[$id]['name']) { return $items[$id]['name'] }
     if ($mItems[$id] -and $mItems[$id]['name']) { return $mItems[$id]['name'] }
+    $x = Idx $id; if ($x -and $x.n) { return $x.n }
     return "#$id" }
 function Age($unix) { if (-not $unix) { return '' }
     $m = [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$unix) / 60)
@@ -259,12 +269,24 @@ function SellInfo($id) { $id = [string]$id; $m = $mItems[$id]
     $null }
 
 function VendorSold($id) { $it = $items[[string]$id]; [bool]($it -and $it['vendorBuy']) }   # Auctionator saw it at a merchant
-function VendSell($id) { $it = $items[[string]$id]; if ($it -and $it['vendorSell']) { [double]$it['vendorSell'] } else { $null } }
+function VendSell($id) { $it = $items[[string]$id]; if ($it -and $it['vendorSell']) { return [double]$it['vendorSell'] }
+    if ($id) { $x = Idx $id; if ($x -and $x.sell) { return [double]$x.sell } }; $null }
+
+# Mastercraft recipe catalog: skill colours of known recipes and recipes still to learn (-Learn, TIP lines)
+$mc = $null; $mcWant = @{}
+$faction = if ($wfCfg -and $wfCfg.faction) { ([string]$wfCfg.faction).Substring(0, 1).ToUpper() } else { $null }   # H / A: skips the other faction's vendors
+if (-not $Plan -and $wfCfg -and $wfCfg.wowPath) {
+    try { $mc = Read-MastercraftData $wfCfg.wowPath } catch { "WARNING: Mastercraft data unreadable: $($_.Exception.Message)" } }
+if ($mc) { foreach ($ck in $db['chars'].Keys) { foreach ($pk in $db['chars'][$ck]['professions'].Keys) {
+    $p = $db['chars'][$ck]['professions'][$pk]; $cat = $mc.recipes[$pk]; if (-not $cat) { continue }
+    foreach ($e in $cat.Values) { if ($e['s'] -gt [int]$p['maxRank']) { continue }
+        foreach ($x in @($e['o'], $e['p']) + @($e['q'])) { if ($x) { $mcWant[[string]$x] = $true } }
+        if ($e['r']) { foreach ($x in ($e['r'] -split ',')) { $mcWant[($x -split ':')[0]] = $true } } } } } }
 
 # 3-hour trend of every recipe output and reagent (API hourly history): id -> { time -> [min, qty] }
 $series = @{}; $snapTs = @{}; $sAt = @{}
 if ($histT) {
-    $want = @{}
+    $want = @{}; foreach ($x in $mcWant.Keys) { $want[$x] = $true }
     foreach ($c in $db['chars'].Values) { foreach ($p in $c['professions'].Values) { foreach ($r in $p['recipes'].Values) {
         if ($r['output']) { $want[[string][int]$r['output']] = $true }
         foreach ($rg in $r['reagents'].Values) { $want[[string][int]$rg['id']] = $true } } } }
@@ -280,8 +302,8 @@ if ($histT) {
             if (-not $want.ContainsKey($id)) { continue }
             $v = $line.Split(','); if (-not $series[$id]) { $series[$id] = @{} }
             $series[$id][$curT] = [double[]]@([double]$v[2], [double]$v[5]) } }
-    foreach ($h in 3, 2, 1) { $target = $histT - 3600 * $h; $best = $null; $bd = 1500
-        foreach ($t in $snapTs.Keys) { $d = [Math]::Abs($t - $target); if ($d -le $bd) { $bd = $d; $best = $t } }
+    foreach ($h in 3, 2, 1) { $hT = $histT - 3600 * $h; $best = $null; $bd = 1500
+        foreach ($t in $snapTs.Keys) { $d = [Math]::Abs($t - $hT); if ($d -le $bd) { $bd = $d; $best = $t } }
         if ($best) { $sAt[$h] = $best } }
 }
 $script:trendCache = @{}
@@ -360,6 +382,122 @@ function CraftsUntil($r, $cap = 40) {   # crafts until one more craft costs > 11
         $prevT = $c.total }
     "$cap+" }
 function Made($r) { $mm = ([double]$r['minMade'] + [double]$r['maxMade']) / 2; if ($mm -le 0) { 1.0 } else { $mm } }
+
+# ---------- skill-up route (Mastercraft colours + known recipes + recipes to learn) ----------
+$minChance = 0.3   # the route skips crafts with a lower skill-up chance (too many crafts per point)
+function McColours($pk, $rec) {   # int[4] colour thresholds of a scanned recipe, or $null
+    if (-not $mc) { return $null }
+    if ($rec['id'] -and $mc.skillup[[long]$rec['id']]) { return $mc.skillup[[long]$rec['id']] }
+    $e = if ($mc.recipes[$pk]) { $mc.recipes[$pk][[string]$rec['name']] } else { $null }
+    if ($e -and $e['i'] -and $mc.skillup[[long]$e['i']]) { return $mc.skillup[[long]$e['i']] }
+    $null }
+function ColTxt($c, [int]$rank) {   # future colour changes: "yellow@145 green@155 grey@165"
+    if (-not $c) { return '' }
+    $t = @(); foreach ($k in @(@('yellow', $c[1]), @('green', $c[2]), @('grey', $c[3]))) { if ($k[1] -gt $rank) { $t += "$($k[0])@$($k[1])" } }
+    $t -join ' ' }
+function SkillSell($oid) {   # conservative unit price for selling the result: min(AH min, avg really sold), else vendor
+    $si = SellInfo $oid; $p = if ($si) { $si.price } else { $null }
+    foreach ($w in '24h', '7d') { $a = $salesBy[$w][[string]$oid]; if ($a -and $a[0] -gt 0) { $avg = $a[1] / $a[0]; if ($null -eq $p -or $avg -lt $p) { $p = $avg }; break } }
+    if ($null -ne $p) { return @{ unit = $p * $AhKeep; src = 'AH' } }
+    $v = VendSell $oid; if ($v) { return @{ unit = $v; src = 'vendor' } }
+    @{ unit = 0.0; src = 'none' } }
+function CopperOf([string]$txt) {   # "Costs 1g 20s" -> 12000
+    if ($txt -notmatch 'Costs ((?:\d+[gsc]\s*)+)') { return $null }; $v = 0.0
+    foreach ($m in [regex]::Matches($Matches[1], '(\d+)([gsc])')) { $v += [double]$m.Groups[1].Value * @{ g = 10000; s = 100; c = 1 }[$m.Groups[2].Value] }; $v }
+function SkillOption($r, $c, $extra) {   # one way to gain points: costs and selling of one craft
+    $cc = if ($r['reagents'] -and $r['reagents'].Count) { CraftCost $r 1 } else { $null }
+    $oid = if ($r['output']) { [string][int]$r['output'] } else { $null }; $made = Made $r
+    $sell = if ($oid) { SkillSell $oid } else { @{ unit = 0.0; src = 'none' } }
+    $vs = if ($oid) { VendSell $oid } else { $null }
+    $cap = 1e9   # crafts whose results the AH absorbs (about one day of estimated sales); the rest go to a vendor
+    if ($oid -and $sell.src -eq 'AH' -and $salesCov['24h']) { $a = $salesBy['24h'][$oid]; $cap = [Math]::Max(2.0, $(if ($a) { $a[0] } else { 0 })) / $made }
+    $o = @{ name = [string]$r['name']; c = $c; oid = $oid; made = $made; sell = $sell; cap = $cap
+        cost = $(if ($cc) { $cc.total } else { $null })
+        net = $(if ($cc) { $cc.total - $sell.unit * $made } else { $null })
+        netV = $(if ($cc) { $cc.total - $(if ($vs) { $vs } else { 0.0 }) * $made } else { $null }) }
+    foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
+    $o }
+function SkillOptions($ck, $pk) {   # every way to gain points in one profession: known recipes + catalog recipes to learn
+    $p = $db['chars'][$ck]['professions'][$pk]; $rank = [int]$p['rank']; $maxR = [int]$p['maxRank']
+    $opts = New-Object System.Collections.Generic.List[object]; $known = @{}
+    foreach ($r in $p['recipes'].Values) { $known[[string]$r['name']] = $true
+        $c = McColours $pk $r; if (-not $c) { continue }
+        $o = SkillOption $r $c @{ s = 0; known = $true; acq = 0.0; how = 'known'; note = '' }
+        if ($null -ne $o.net) { $o.ok = $true; $opts.Add($o) } }
+    $cat = if ($mc) { $mc.recipes[$pk] } else { $null }
+    if ($cat) { foreach ($e in $cat.Values) {
+        if ($known[$e['name']] -or $e['s'] -gt $maxR -or $e['t'] -eq 'start' -or -not $e['i']) { continue }
+        $c = $mc.skillup[[long]$e['i']]; if (-not $c -or ($c[3] -gt 0 -and $c[3] -le $rank)) { continue }
+        $w = [string]$e['w']; $notes = @()
+        if ($w -match "needs [^,]*\b$([regex]::Escape($pk))") { continue }   # specialization recipe
+        # ways to get it: pattern on the AH, vendor (own faction, no reputation needed), trainer
+        $ah = $null; $ahId = $null
+        foreach ($patId in @($e['p']) + @($e['q'])) { if (-not $patId) { continue }; $m = $mItems[[string]$patId]
+            if ($m -and ($null -eq $ah -or [double]$m['min'] -lt $ah)) { $ah = [double]$m['min']; $ahId = [string]$patId } }
+        $vend = $null
+        if ($e['t'] -eq 'vendor') { $vend = CopperOf $e['d']
+            $fa = @([regex]::Matches($w, '\((A|H)\)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+            if ($faction -and $fa.Count -and $fa -notcontains $faction) { $vend = $null; $notes += 'other-faction vendor' }
+            elseif ($w -match 'needs [^,]*(Friendly|Honored|Revered|Exalted)') { $vend = $null; $notes += 'vendor needs reputation' } }
+        $acq = $null; $how = ''
+        if ($e['t'] -eq 'trainer') { $acq = 0.0; $how = 'trainer (fee not known)' }
+        if ($null -ne $vend -and ($null -eq $acq -or $vend -lt $acq) -and ($null -eq $ah -or $vend -le $ah)) { $acq = $vend
+            $at = @(([string]$e['d']) -split "`n" | Where-Object { $_ -match '^Sold by (.+?)(?: \((A|H)\))? - ([^-]+?)(?: - limited stock)?$' -and (-not $faction -or -not $Matches[2] -or $Matches[2] -eq $faction) } |
+                ForEach-Object { "$($Matches[1]), $($Matches[3].Trim())" } | Select-Object -First 1)
+            $how = "vendor $(Fmt $vend)" + $(if ($at) { ": $($at[0])" } else { '' }) }
+        if ($null -ne $ah -and ($null -eq $acq -or $ah -lt $acq)) { $acq = $ah; $how = "AH $(Fmt $ah): $(Name $ahId)" }
+        if ($null -eq $acq) { $how = "$($e['t']): not on the AH" }
+        $r = @{ name = $e['name']; output = $e['o']; minMade = $(if ($e['n']) { $e['n'] } else { 1 }); maxMade = $(if ($e['n']) { $e['n'] } else { 1 }); reagents = @{} }
+        $k = 0; foreach ($x in ([string]$e['r'] -split ',')) { $f = $x -split ':'; if ($f.Count -eq 2) { $k++; $r.reagents[$k] = @{ id = [int]$f[0]; qty = [int]$f[1] } } }
+        $o = SkillOption $r $c @{ s = [int]$e['s']; known = $false; acq = $acq; how = $how; t = $e['t']; w = $w }
+        if ($null -eq $o.net) { $notes += 'reagent without price' }
+        $o.note = $notes -join ', '; $o.ok = ($null -ne $acq -and $null -ne $o.net)
+        $opts.Add($o) } }
+    , $opts }
+$gapCost = 1e7   # a skill level no recipe covers counts as 1000g per point
+function SeqRoute($opts, [int]$n) {   # level by level, the cheapest usable recipe; results beyond a recipe's AH capacity are priced at the vendor
+    $used = @{}; $tot = 0.0; $pick = New-Object object[] $n; $money = New-Object double[] $n
+    for ($i = 0; $i -lt $n; $i++) { $best = $null; $bv = 0.0; $bm = 0.0
+        foreach ($o in $opts) { $ch = $o.ch[$i]; if ($ch -lt $minChance) { continue }
+            $net = if ([double]$used[$o.name] -lt $o.cap) { $o.net } else { $o.netV }
+            $val = if ($net -gt 0) { $net / $ch } else { $net }   # earning recipes: a low chance is not a bonus
+            if ($null -eq $best -or $val -lt $bv) { $best = $o; $bv = $val; $bm = $net / $ch } }
+        if ($best) { $tot += $bv; $used[$best.name] = [double]$used[$best.name] + 1 / $best.ch[$i]; $pick[$i] = $best; $money[$i] = $bm } else { $tot += $gapCost } }
+    @{ total = $tot; pick = $pick; money = $money } }
+function PlanRoute($ck, $pk, [int]$to) {   # greedy: add the recipe to learn that cuts the route cost most (its price included), repeat
+    $p = $db['chars'][$ck]['professions'][$pk]; $rank = [int]$p['rank']; $n = [Math]::Max(0, $to - $rank)
+    $all = SkillOptions $ck $pk; $usable = New-Object System.Collections.Generic.List[object]
+    foreach ($o in $all) { $chs = New-Object double[] $n; $any = $false
+        for ($i = 0; $i -lt $n; $i++) { $L = $rank + $i
+            if ($o.ok -and $L -ge $o.s) { $chs[$i] = Get-SkillChance $o.c $L; if ($chs[$i] -ge $minChance) { $any = $true } } }
+        $o.ch = $chs; if ($any) { $usable.Add($o) } }
+    $set = New-Object System.Collections.Generic.List[object]; foreach ($o in $usable) { if ($o.known) { $set.Add($o) } }
+    $cand = @($usable | Where-Object { -not $_.known -and $_.s -lt $to }); $added = New-Object System.Collections.Generic.List[object]
+    $cur = (SeqRoute $set $n).total
+    while ($true) { $bestO = $null; $bestGain = 0.0
+        foreach ($o in $cand) { if ($set.Contains($o)) { continue }
+            $set.Add($o); $t = (SeqRoute $set $n).total; [void]$set.Remove($o)
+            $g = $cur - $t - $o.acq; if ($g -gt $bestGain) { $bestGain = $g; $bestO = $o } }
+        if (-not $bestO) { break }
+        $set.Add($bestO); $added.Add($bestO); $cur = (SeqRoute $set $n).total }
+    $route = SeqRoute $set $n
+    $inUse = @{}; foreach ($x in $route.pick) { if ($x) { $inUse[$x.name] = $true } }
+    foreach ($o in $added.ToArray()) { if (-not $inUse[$o.name]) { [void]$set.Remove($o); [void]$added.Remove($o) } }   # replaced by later picks
+    $route = SeqRoute $set $n
+    $res = foreach ($o in $added.ToArray()) { [void]$set.Remove($o); $t = (SeqRoute $set $n).total; $set.Add($o)
+        $sv = $t - $route.total - $o.acq
+        @{ o = $o; gain = $sv; txt = $(if ($t - $route.total -ge $gapCost / 2) { 'needed: nothing else covers its levels' } else { Fmt $sv }) } }
+    @{ all = $all; added = @($res); route = $route; rank = $rank; to = $to } }
+function RouteSegments($rp) {   # consecutive levels with the same recipe
+    $segs = @(); $seg = $null
+    for ($i = 0; $i -lt $rp.route.pick.Count; $i++) { $L = $rp.rank + $i; $o = $rp.route.pick[$i]
+        $ch = if ($o) { $o.ch[$i] } else { 0 }
+        $col = if ($o) { @{ optimal = 'orange'; medium = 'yellow'; easy = 'green' }[(Get-SkillColour $o.c $L)] } else { '' }
+        if ($seg -and $seg.o -eq $o) { $seg.to = $L + 1; if ($o) { $seg.crafts += 1 / $ch; $seg.cost += $rp.route.money[$i] }; if ($seg.cols -notcontains $col) { $seg.cols += $col } }
+        else { if ($seg) { $segs += $seg }
+            $seg = @{ o = $o; from = $L; to = $L + 1; crafts = $(if ($o) { 1 / $ch } else { 0 }); cost = $(if ($o) { $rp.route.money[$i] } else { 0 }); cols = @($col) } } }
+    if ($seg) { $segs += $seg }
+    $segs }
 
 # ---------- -Plan: one shopping list for several crafts ----------
 if ($Plan) {
@@ -454,6 +592,45 @@ if ($Plan) {
     return
 }
 
+# ---------- -Learn: levelling route with recipes still to learn ----------
+if ($Learn) {
+    if (-not $mc) { "ERROR: Mastercraft recipe data not found under $(if ($wfCfg) { $wfCfg.wowPath } else { '<wowPath>' })\Interface\AddOns\Mastercraft - install the Mastercraft addon (setup.cmd does it)."; return }
+    "Recipe catalog and skill colours: Mastercraft (Wowhead Forever snapshot, may lag behind patches). Chance per craft: orange 100%, yellow/green (grey - skill) / (grey - yellow);"
+    "crafts below $([int]($minChance * 100))% chance are not used. net = reagents - result sold at min(AH min, avg really sold) after the cut, else to a vendor. Trainer fees are not known (counted as 0)."
+    foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { continue }
+        foreach ($pk in $db['chars'][$ck]['professions'].Keys) { if ($Prof -and $pk.IndexOf($Prof, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            $p = $db['chars'][$ck]['professions'][$pk]; $rank = [int]$p['rank']; $maxR = [int]$p['maxRank']
+            if (-not $mc.recipes[$pk]) { if ($Prof) { ""; "== $ck - $pk $rank/$($maxR): no recipes (gathering profession)" }; continue }
+            $to = if ($Target -gt 0) { [Math]::Min($Target, $maxR) } else { $maxR }
+            ""; "== $ck - $pk $rank/$maxR -> $to" + $(if ($Target -gt $maxR) { "  (capped at $($maxR): learn the next rank at a trainer first)" } else { '' })
+            if ($rank -ge $to) { "  nothing to level"; continue }
+            $rp = PlanRoute $ck $pk $to
+            $segs = @(RouteSegments $rp); $craftTot = 0.0; $gap = 0
+            "  ROUTE:"
+            $segs | ForEach-Object { $o = $_.o
+                if (-not $o) { $gap += $_.to - $_.from
+                    return [pscustomobject][ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = '(no priced recipe - gap)'; colour = ''; 'crafts~' = ''; 'cost~' = ''; 'per point' = ''; get = ''; depth = ''; s24h = ''; 'sold@' = '' } }
+                $cr = [Math]::Ceiling($_.crafts - 0.01); $cost = $_.cost; $craftTot += $cost
+                $si = if ($o.oid) { SellInfo $o.oid } else { $null }
+                [pscustomobject][ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = $o.name; colour = ($_.cols -join '>'); 'crafts~' = $cr; 'cost~' = Fmt $cost
+                    'per point' = Fmt ($cost / ($_.to - $_.from)); get = $(if ($o.known) { 'known' } else { "learn at $($o.s): $($o.how)" })
+                    depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); s24h = SoldTxt $o.oid '24h'; 'sold@' = SoldAvg $o.oid } } | Out-Rows
+            $acqTot = 0.0; foreach ($a in $rp.added) { $acqTot += $a.o.acq }
+            "  Total ~$(Fmt ($craftTot + $acqTot)): crafting ~$(Fmt $craftTot) + recipes $(Fmt $acqTot)" + $(if ($gap) { "; $gap point(s) without a priced recipe (see the list below)" } else { '' }) + "  (negative = you earn)"
+            if ($rp.added) {
+                "  RECIPES TO GET (each one saves this much on the route, its price included):"
+                $rp.added | ForEach-Object { [pscustomobject][ordered]@{ recipe = $_.o.name; learn = $_.o.s; get = $_.o.how; saves = $_.txt; note = $_.o.note } } | Out-Rows }
+            $learnable = @($rp.all | Where-Object { -not $_.known -and $_.s -lt $to } | Sort-Object { $_.s }, { $_.name })
+            $okL = @($learnable | Where-Object { $_.ok }); $noL = @($learnable | Where-Object { -not $_.ok })
+            "  RECIPES YOU CAN STILL LEARN before $to, obtainable now ($($okL.Count)):"
+            $okL | ForEach-Object { [pscustomobject][ordered]@{ recipe = $_.name; learn = $_.s; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost
+                'sell-5%' = $(if ($_.sell.src -eq 'vendor') { "$(Fmt $_.sell.unit) vend" } else { Fmt $_.sell.unit }); 'net/craft' = Fmt $_.net
+                s24h = SoldTxt $_.oid '24h'; 'sold@' = SoldAvg $_.oid; note = $_.note } } | Out-Rows
+            if ($noL) { "  + $($noL.Count) not obtainable now (drop/quest/world pattern not on the AH, or no price): " + (($noL | Select-Object -First 12 | ForEach-Object { "$($_.name) ($($_.s), $($_.t))" }) -join ', ') + $(if ($noL.Count -gt 12) { ', ...' } else { '' }) }
+        } }
+    return
+}
+
 $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { continue }
   $ch = $db['chars'][$ck]
   foreach ($pk in $ch['professions'].Keys) { $p = $ch['professions'][$pk]
@@ -495,7 +672,7 @@ $rows = foreach ($ck in $db['chars'].Keys) { if ($Char -and $ck -ne $Char) { con
         be = if ($made -gt 0 -and -not $miss) { $cost / ($made * $AhKeep) } else { $null }; vend = if ($oid) { VendSell $oid } else { $null }
         depth = if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" + $(if ($si.s) { "/$($si.s)S" } else { '' }) } else { '' }
         trend = if ($tr) { $tr.txt } else { '' }; oid = $oid; now = $nowTxt; toBuy = ($buy -join ', '); noPrice = ($miss -join ', '); flag = $flag
-        make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r } } } }
+        make = ($makeTxt -join ', '); made = $made; output = $r['output']; reagents = $r['reagents']; rec = $r; pk = $pk; rank = [int]$p['rank']; maxRank = [int]$p['maxRank'] } } } }
 
 "Columns: cost = reagents for 1 craft, each bought up the AH ladder for $Batch craft(s) (-Batch), or crafted when cheaper (see 'make'); sell = AH min per unit;"
 "med = shown if >10% above min; BE = break-even AH price per unit (after 5% cut); vend = vendor sell price; depth = qty/Listings[/Sellers];"
@@ -528,16 +705,27 @@ foreach ($g in ($rows | Group-Object char, prof)) {
 
     # skill-up: net cost of one craft (after selling the result) divided by the expected skill points
     ""
-    "  SKILL-UP, cheapest per expected point (chance approx.: optimal 100%, medium ~60%, easy ~20%; result sold at AH min, else to vendor):"
+    "  SKILL-UP, cheapest per expected point (chance at your skill from the Mastercraft colours: orange 100%, yellow/green (grey - skill) / (grey - yellow);"
+    "  without them approx.: optimal 100%, medium ~60%, easy ~20%; result sold at AH min, else to vendor; colours = when the recipe changes colour):"
     $chance = @{ optimal = 1.0; medium = 0.6; easy = 0.2 }
     $g.Group | Where-Object { $chance.ContainsKey([string]$_.diff) -and -not $_.noPrice } | ForEach-Object {
         $oid = [string][int]$_.output
         $back = if ($null -ne $_.sell) { $_.sell * $_.made * $AhKeep } elseif ($items[$oid] -and $items[$oid]['vendorSell']) { [double]$items[$oid]['vendorSell'] * $_.made } else { 0 }
-        $net = $_.cost - $back
-        [pscustomobject]@{ recipe = $_.recipe; diff = $_.diff; net = $net; per = $net / $chance[[string]$_.diff]; depth = $_.depth; flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } |
+        $net = $_.cost - $back; $cl = McColours $_.pk $_.rec
+        $ch = if ($cl) { Get-SkillChance $cl $_.rank } else { $chance[[string]$_.diff] }
+        if ($ch -le 0) { return }
+        [pscustomobject]@{ recipe = $_.recipe; diff = $_.diff; ch = $ch; net = $net; per = $(if ($net -gt 0) { $net / $ch } else { $net }); depth = $_.depth; flag = $_.flag; make = $_.make; toBuy = $_.toBuy; cols = ColTxt $cl $_.rank } } |
         Sort-Object per | Select-Object -First 6 | ForEach-Object { [pscustomobject][ordered]@{
-            recipe = $_.recipe; diff = $_.diff; 'net/craft' = Fmt $_.net; 'per point' = Fmt $_.per; depth = $_.depth; flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } | Out-Rows
+            recipe = $_.recipe; diff = $_.diff; chance = '{0:P0}' -f $_.ch; 'net/craft' = Fmt $_.net; 'per point' = Fmt $_.per; colours = $_.cols; depth = $_.depth; flag = $_.flag; make = $_.make; toBuy = $_.toBuy } } | Out-Rows
     "  (negative = you earn while levelling)"
+    # recipes still to learn that make levelling cheaper (the full route: -Learn)
+    $g0 = $g.Group[0]
+    if ($mc -and $mc.recipes[$g0.pk] -and $g0.rank -lt $g0.maxRank) {
+        $tipTo = [Math]::Min($g0.maxRank, $g0.rank + 40); $rp = PlanRoute $g0.char $g0.pk $tipTo
+        foreach ($a in @($rp.added | Select-Object -First 3)) {
+            "  TIP: get $($a.o.name) (learn at $($a.o.s); $($a.o.how)): " + $(if ($a.txt -like 'needed*') { "without it some levels before $tipTo have no usable recipe" } else { "saves ~$($a.txt) on the way to $tipTo" }) + $(if ($a.o.note) { " [$($a.o.note)]" } else { '' }) }
+        if ($rp.added) { "  (route with these: analyze.ps1 -Learn -Char $($g0.char) -Prof $($g0.pk) -Target $tipTo)" }
+    }
 }
 
 # make-vs-buy for intermediates used by the recipes above

@@ -3,6 +3,9 @@
 
   "wowPath": "",
 
+  "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
+  "faction": "",
+
   "_dataSource": "Where AH data (latest.json, history, items.json) comes from. local = this PC downloads it from the Battle.net API (needs an API key, run ah-watch). cloud = download the ready data that a GitHub Actions job collects every hour for cloud.house (no API key; ah-watch and analyze sync it). In-game scans, CraftAdvisor data and game-scans stay local either way.",
   "dataSource": "cloud",
   "cloud": { "repo": "Yborshik/wow-forever-data", "tag": "ah-latest", "house": 113, "region": "eu", "syncMinute": 40 },

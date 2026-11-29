@@ -225,6 +225,43 @@ function Read-GzipFile([string]$Path) {
     try { $sr.ReadToEnd() } finally { $sr.Dispose() }
 }
 
+# Mastercraft recipe catalog (Interface\AddOns\Mastercraft, generated from Wowhead Forever; see reference.md):
+#   .recipes[profession][name] = @{ name; s = skill to learn; t = source type; w = where; d = details; i = spell id;
+#                                   p = recipe item; q = alt recipe items (ids; the file has "item:skill"); o = output; n = made; r = reagents "id:qty,..." }
+#   .skillup[spell id] = int[4] { orange, yellow, green, grey } (the skill it turns that colour at; 0 = skips it)
+# $null when the addon is not installed.
+function Read-MastercraftData([string]$WowPath) {
+    $dir = Join-Path $WowPath 'Interface\AddOns\Mastercraft'
+    $rf = Join-Path $dir 'RecipeData.lua'; $sf = Join-Path $dir 'SkillUpData.lua'
+    if (-not (Test-Path $rf) -or -not (Test-Path $sf)) { return $null }
+    $rec = @{}; $prof = $null
+    foreach ($l in [IO.File]::ReadLines($rf)) {
+        if ($l -match '^    \["([^"]+)"\] = \{\s*$') { $prof = $Matches[1]; $rec[$prof] = @{}; continue }
+        if (-not $prof -or $l -notmatch '^\s+\["((?:[^"\\]|\\.)+)"\] = \{ (.*)\},?\s*$') { continue }
+        $name = $Matches[1] -replace '\\(.)', '$1'; $body = $Matches[2]; $e = @{ name = $name }
+        foreach ($k in 't', 'w', 'd', 'r', 'q') { if ($body -match "(?:^|, )$k = `"((?:[^`"\\]|\\.)*)`"") { $e[$k] = $Matches[1] -replace '\\n', "`n" -replace '\\(.)', '$1' } }
+        $bare = $body -replace '"(?:[^"\\]|\\.)*"', '""'   # numbers only outside strings
+        foreach ($k in 's', 'i', 'p', 'o', 'n') { if ($bare -match "(?:^|, )$k = (\d+)") { $e[$k] = [long]$Matches[1] } }
+        if ($e['q']) { $e['q'] = @($e['q'] -split ',' | ForEach-Object { [long]($_ -split ':')[0] }) }   # "item:skill,..."
+        $rec[$prof][$name] = $e }
+    $su = @{}
+    foreach ($l in [IO.File]::ReadLines($sf)) {
+        if ($l -match '^\s+\[(\d+)\] = \{ (\d+), (\d+), (\d+), (\d+) \}') { $su[[long]$Matches[1]] = [int[]]@($Matches[2], $Matches[3], $Matches[4], $Matches[5]) } }
+    @{ recipes = $rec; skillup = $su }
+}
+# colour of a recipe at a skill from its Mastercraft thresholds: optimal | medium | easy | trivial
+function Get-SkillColour([int[]]$c, [int]$skill) {
+    if ($c[3] -gt 0 -and $skill -ge $c[3]) { 'trivial' } elseif ($c[2] -gt 0 -and $skill -ge $c[2]) { 'easy' }
+    elseif ($c[0] -eq 0 -or $skill -ge $c[1]) { if ($c[1] -gt 0 -or $c[0] -gt 0) { 'medium' } else { 'easy' } } else { 'optimal' }
+}
+# chance of a skill point (classic rule): orange 100%, yellow/green (grey - skill) / (grey - yellow), grey 0
+function Get-SkillChance([int[]]$c, [int]$skill) {
+    switch (Get-SkillColour $c $skill) { 'optimal' { return 1.0 } 'trivial' { return 0.0 } }
+    $y = if ($c[1] -gt 0) { $c[1] } elseif ($c[0] -gt 0) { $c[0] } else { $c[2] }
+    if ($c[3] -le $y) { return 0.0 }
+    [Math]::Min(1.0, ($c[3] - $skill) / [double]($c[3] - $y))
+}
+
 # copper -> "12g34s" / "5s06c" / "7c"; '-' for no value
 function Fmt($c) {
     if ($null -eq $c -or ($c -is [string] -and $c -eq '')) { return '-' }
