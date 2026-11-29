@@ -12,6 +12,11 @@ $AhKeep = 0.95
 function Get-WfSettings([string]$Path) {
     if (-not (Test-Path $Path)) { throw "No settings at $Path - run setup first (scripts\setup\setup.ps1)." }
     $cfg = Get-Content $Path -Raw | ConvertFrom-Json
+    # settings from before dataSource existed (1.6.0): whoever has their own API key keeps collecting locally;
+    # the template default (cloud) applies to everyone else
+    if (-not $cfg.PSObject.Properties['dataSource'] -and $cfg.apiConfig -and (Test-Path ([Environment]::ExpandEnvironmentVariables([string]$cfg.apiConfig)))) {
+        $cfg | Add-Member -NotePropertyName dataSource -NotePropertyValue 'local'
+    }
     $tplPath = Join-Path $WfLibDir '..\setup\settings.template.json'
     if (Test-Path $tplPath) {
         $tpl = Get-Content $tplPath -Raw | ConvertFrom-Json

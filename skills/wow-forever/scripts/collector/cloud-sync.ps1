@@ -130,6 +130,13 @@ foreach ($p in @($state.Keys)) {
 [ordered]@{ repo = $cfg.cloud.repo; snapshotUnix = $man.snapshotUnix; synced = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $state } |
     ConvertTo-Json -Depth 3 | Set-Content $statePath -Encoding UTF8
 
+# raw API files left from local mode: nothing else prunes them in cloud mode (~40 MB a day)
+if (-not $Collector) {
+    $rawCut = (Get-Date).AddDays(-[double]$cfg.rawRetentionDays)
+    Get-ChildItem (Join-Path $dataDir 'raw') -Filter '*.json.gz' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $rawCut } |
+        ForEach-Object { Remove-Item $_.FullName -Force; Write-Log "raw pruned: $($_.Name)" }
+}
+
 # names CraftAdvisor saw in game (no API in cloud mode)
 if (-not $Collector -and ($todo | Where-Object { $_.p -eq 'items.json' })) {
     try { $null = & (Join-Path $PSScriptRoot '..\query\ah.ps1') index -Settings $Settings } catch { Write-Log "item index (game names) failed: $_" }

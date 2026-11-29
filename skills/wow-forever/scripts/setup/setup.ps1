@@ -34,6 +34,7 @@ function Write-Summary([int]$code) {
 New-Item -ItemType Directory -Force -Path $home2 | Out-Null
 if (-not (Test-Path $settingsPath)) {
     Copy-Item (Join-Path $here 'settings.template.json') $settingsPath
+    $createdSettings = $true   # its dataSource is only the template default: still ask
     Write-Ok "created $settingsPath"
 }
 $settingsText = Get-Content $settingsPath -Raw
@@ -168,13 +169,14 @@ foreach ($dep in 'Auctionator', 'Mastercraft') {
 Write-Step 'Auction house data source'
 $cfgNow = Get-WfSettings $settingsPath
 $curSource = if ($settingsText -match '"dataSource"\s*:\s*"(\w+)"') { $Matches[1] } else { $null }
-if (-not $DataSource -and $interactive -and -not $curSource) {
+if (-not $DataSource -and $interactive -and (-not $curSource -or $createdSettings)) {
     Write-Host "   1. cloud - ready hourly data for $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house), collected on GitHub ($($cfgNow.cloud.repo)). No API key."
     Write-Host '   2. local - this PC downloads it from the Battle.net API (your own free API key; any auction house).'
     $ans = Read-Host '   Choose 1 or 2 [1]'
     $DataSource = if ($ans -eq '2') { 'local' } else { 'cloud' }
 }
-if (-not $DataSource) { $DataSource = if ($curSource) { $curSource } else { 'local' } }
+# no choice yet: people who already have their own API key keep collecting locally, everyone else gets the cloud
+if (-not $DataSource) { $DataSource = if ($curSource) { $curSource } elseif (Test-Path $apiPath) { 'local' } else { 'cloud' } }
 if ($settingsText -match '"dataSource"\s*:') { $settingsText = $settingsText -replace '"dataSource"\s*:\s*"[^"]*"', "`"dataSource`": `"$DataSource`"" }
 else { $settingsText = $settingsText -replace '("wowPath":\s*"[^"]*",)', "`$1`r`n  `"dataSource`": `"$DataSource`"," }
 [IO.File]::WriteAllText($settingsPath, $settingsText, (New-Object Text.UTF8Encoding($false)))

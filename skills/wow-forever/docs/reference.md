@@ -90,7 +90,7 @@ Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE
 
 ## Cloud data source (`dataSource`, built 2026-11-29)
 
-`settings.json` → `dataSource`: `local` (default: this PC calls the Battle.net API, as above) or `cloud` (ready-made data, no API key).
+`settings.json` → `dataSource`: `cloud` (default: ready-made data, no API key) or `local` (this PC calls the Battle.net API, as above). A settings file from before 1.6.0 without `dataSource` stays `local` when its API key file exists (`Get-WfSettings`); setup does the same when it has no answer. In cloud mode, `raw` files left from local mode are pruned after `rawRetentionDays`.
 - **Cloud side:** the public repo `github.com/Yborshik/wow-forever-data` runs the workflow `collect.yml` (Windows runner, cron `27,52 * * * *`, plus manual "Run workflow"). It checks out this plugin repo (`main`) and runs `collector\cloud-ci.ps1`:
   1. restore: `cloud-sync.ps1 -Collector`, which also restores `state.json`, `sales-state.json` and the newest raw file per endpoint, so diff-ah can compare with the previous snapshot;
   2. `fetch-ah.ps1`;
