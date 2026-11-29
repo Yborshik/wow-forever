@@ -21,22 +21,35 @@ param([string]$File, [string]$Char, [string[]]$Market, [switch]$Sellers, [string
       [string]$AhSettings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 $ErrorActionPreference = 'Stop'   # a failed read must stop the report, not print numbers from partial data
 #
-# The code lives in query\analyze\ (dot-sourced, so all modules share this script's variables):
-#   data.ps1 (load + price sources) -> sellers | mysales | market   (modes that need nothing else)
-#   costs.ps1, skillup.ps1, history.ps1 (pricing engine)            -> plan | learn | report
+# The code lives in query\analyze\ as functions; these files run nothing by themselves. All data travels in ONE object, the context
+# $ctx (a hashtable): every function that needs data gets it as its first parameter and reads nothing else from outside
+# (tests\run-tests.ps1 checks that). Each field is written by exactly one function:
+#   Get-AnalyzeData (data.ps1)   db, items, mItems (prices in use), gameItems, mk, mSrc, own, cfg, ahData, scanDir, histT, apiT, apiInfo,
+#                                liveTs, liveT, liveNone, warnings, idx (cache)
+#   Add-Costs       (costs.ps1)  owned, makers, and the caches costSrc, thin, ladders
+#   Add-Catalog     (skillup.ps1) mc, mcWant, faction
+#   Add-History     (history.ps1) series, sAt, salesBy, salesCov, and the cache trendCache
+# Order: Get-AnalyzeData -> (sellers | mysales | market need nothing else) -> Add-Costs, Add-Catalog, Add-History -> plan | learn | inventory | report.
 $ScriptsDir = Split-Path $PSScriptRoot -Parent
 . (Join-Path $ScriptsDir 'lib\common.ps1')   # Get-WfSettings, Fmt, Pct, LocalT, Out-Rows, $AhKeep
 $mod = Join-Path $PSScriptRoot 'analyze'
 
 . "$mod\data.ps1"
-if ($Sellers -or $Seller) { . "$mod\sellers.ps1"; return }
-if ($MySales -or $Journal) { . "$mod\mysales.ps1"; return }
-if ($Market) { . "$mod\market.ps1"; return }
+if ($Refresh) { Invoke-Refresh $ScriptsDir $AhSettings }
+$ctx = Get-AnalyzeData $File $AhSettings
+Write-SourceHeader $ctx $ScriptsDir $AhSettings
+if ($Sellers -or $Seller) { . "$mod\sellers.ps1"; Show-Sellers $ctx $Seller $Top; return }
+if ($MySales -or $Journal) { . "$mod\mysales.ps1"; Show-MySales $ctx $Days $Top ([bool]$Journal); return }
+if ($Market) { . "$mod\market.ps1"; Show-Market $ctx $Market; return }
 
 . "$mod\costs.ps1"
-. "$mod\skillup.ps1"   # before history.ps1: the catalog adds the ids whose history is read
+. "$mod\skillup.ps1"
 . "$mod\history.ps1"
-if ($Plan) { . "$mod\plan.ps1"; return }
-if ($Learn) { . "$mod\learn.ps1"; return }
-if ($Inventory) { . "$mod\inventory.ps1"; return }
+Add-Costs $ctx
+Add-Catalog $ctx (-not $Plan)   # before Add-History: the catalog adds the ids whose history is read
+Add-History $ctx
+if ($Plan) { . "$mod\plan.ps1"; Show-Plan $ctx $Plan $Char; return }
+if ($Learn) { . "$mod\learn.ps1"; Show-Learn $ctx $Char $Prof $Target ([bool]$Brief); return }
+if ($Inventory) { . "$mod\inventory.ps1"; Show-Inventory $ctx $Char $Top; return }
 . "$mod\report.ps1"
+Show-Report $ctx $Char $Batch ([bool]$All) ([bool]$NoLegend)

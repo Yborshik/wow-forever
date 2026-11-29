@@ -306,6 +306,64 @@ ns.SKILLUP = {
     CheckMatch 'live: older live entry is ignored' $out '(?s)\(1002\)\s+listings 1  qty 10'
     CheckMatch 'live: not listed now removes the snapshot price' $out '(?s)\(2001\)\s+source: live refresh[^\n]*\s+not on the AH'
 
+    # ------------------------------------------------------------------ analyze modules: structure and single functions
+    Write-Host 'analyze modules (no hidden shared variables)'
+    # The rule of query\analyze\*.ps1: a file holds only functions (and constants), and a function reads only its parameters,
+    # its own variables and those constants. Everything else must come through the context parameter.
+    $auto = '_', 'null', 'true', 'false', 'Matches', 'args', 'PSItem', 'input', 'this', 'PSScriptRoot', 'AhKeep'
+    $modFiles = @(Get-ChildItem (Join-Path $scripts 'query\analyze') -Filter *.ps1)
+    $asts = @{}; $consts = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $stray = @(); $leaks = @()
+    foreach ($mf in $modFiles) { $tk = $null; $er = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($mf.FullName, [ref]$tk, [ref]$er); $asts[$mf.Name] = $ast
+        foreach ($st in $ast.EndBlock.Statements) {
+            if ($st -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+            if ($st -is [System.Management.Automation.Language.AssignmentStatementAst] -and $st.Left -is [System.Management.Automation.Language.VariableExpressionAst]) { [void]$consts.Add($st.Left.VariablePath.UserPath); continue }
+            $stray += "$($mf.Name):$($st.Extent.StartLineNumber)" } }
+    function Targets($e) {   # the variables an assignment target defines
+        if ($e -is [System.Management.Automation.Language.VariableExpressionAst]) { $e.VariablePath.UserPath }
+        elseif ($e -is [System.Management.Automation.Language.AttributedExpressionAst]) { Targets $e.Child }
+        elseif ($e -is [System.Management.Automation.Language.ArrayLiteralAst]) { foreach ($el in $e.Elements) { Targets $el } } }
+    foreach ($name in $asts.Keys) { foreach ($fn in $asts[$name].EndBlock.Statements) {
+        if ($fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+        $def = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($n in $auto) { [void]$def.Add($n) }; foreach ($n in $consts) { [void]$def.Add($n) }
+        foreach ($pa in $fn.FindAll({ param($a) $a -is [System.Management.Automation.Language.ParameterAst] }, $true)) { [void]$def.Add($pa.Name.VariablePath.UserPath) }
+        foreach ($as in $fn.FindAll({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) { foreach ($n in @(Targets $as.Left)) { [void]$def.Add($n) } }
+        foreach ($fe in $fn.FindAll({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] }, $true)) { [void]$def.Add($fe.Variable.VariablePath.UserPath) }
+        foreach ($v in $fn.FindAll({ param($a) $a -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) { $n = $v.VariablePath.UserPath
+            if ($n -like 'env:*' -or $def.Contains($n)) { continue }
+            $leaks += "$name $($fn.Name): `$$n" } } }
+    Check 'module files hold only functions and constants' ($stray -join ' ') ''
+    Check 'functions read only their parameters, own variables and constants' (($leaks | Select-Object -Unique) -join '; ') ''
+
+    Write-Host 'analyze modules (single functions on a hand-made context)'
+    foreach ($m in 'data', 'costs', 'history', 'skillup') { . (Join-Path $scripts "query\analyze\$m.ps1") }
+    # Ore: 1 unit at 1s, 2 units at 2s, p25 1s50c. Flux: 50c on the AH, 30c at a vendor.
+    $c = @{ db = @{ chars = @{} }; idx = @{}; liveTs = @{}; mSrc = 'API'
+        items = @{ '1' = @{ name = 'Ore' }; '2' = @{ name = 'Flux'; vendorBuy = 30 } }
+        mItems = @{ '1' = @{ n = 2; q = 3; min = 100; p25 = 150; med = 200; ladder = '100:1,200:2' }; '2' = @{ n = 1; q = 9; min = 50; p25 = 50; med = 50; ladder = '50:9' } } }
+    Add-Costs $c
+    Check 'FillUnit: average price walking up the ladder' (FillUnit $c '1' 2).unit 150
+    $fu = FillUnit $c '1' 5   # 100 + 2x200 + 2 more at max(last tier, p25) = 900
+    Check 'FillUnit: beyond the known tiers the rest is priced at the last tier, marked short' "$($fu.unit) $($fu.short)" '180 True'
+    Check 'BuyCost: the vendor wins when cheaper, and the source is noted' "$(BuyCost $c 2) $($c.costSrc['2'])" '30 vendor'
+    Check 'BuyCost: no price anywhere is null' ($null -eq (BuyCost $c 3)) $true
+    Check 'Name: game data first, then #id' "$(Name $c 1) $(Name $c 99)" 'Ore #99'
+    $si = @{ price = 100.0 }
+    $c.salesBy = @{ '24h' = @{ '1' = [double[]](1, 10) }; '7d' = @{ '1' = [double[]](9, 90) } }
+    Check 'RealSell: one sold unit does not lower the price' (RealSell $c 1 $si) 100
+    $c.salesBy['24h']['1'] = [double[]](4, 200)
+    Check 'RealSell: the avg really sold when below the asking price' (RealSell $c 1 $si) 50
+    $c.salesBy['24h']['1'] = [double[]](4, 800)
+    Check 'RealSell: never above the asking price' (RealSell $c 1 $si) 100
+    Check 'RealSell: 7 d is used only without 24 h sales' (RealSell $c 2 $si) 100
+    # A costs 10 per craft and always gives a point; B costs 4 with a 50% chance (8 per point), then 20% (below the minimum)
+    $rt = SeqRoute @(@{ name = 'A'; ch = [double[]](1, 1); net = 10.0; netV = 10.0; cap = 1e9 }, @{ name = 'B'; ch = [double[]](0.5, 0.2); net = 4.0; netV = 4.0; cap = 1e9 }) 2
+    Check 'SeqRoute: cheapest per expected point, low chances skipped' "$(($rt.pick | ForEach-Object { $_.name }) -join ',') $($rt.total)" 'B,A 18'
+    Check 'ColTxt: only the colour changes still ahead' (ColTxt @(1, 15, 20, 25) 16) 'green@20 grey@25'
+    Check 'CopperOf: vendor price text' (CopperOf "Sold by X`nCosts 1g 20s") 12000
+
     # ------------------------------------------------------------------ status.ps1
     Write-Host 'status.ps1 (read-only health check)'
     $out = Run 'query\status.ps1' @('-Settings', $settings)

@@ -66,21 +66,24 @@ Module rules:
 
 ## Editing the scripts
 
-- The two query scripts are split into modules: open only the one you change. Modules are **dot-sourced** into the entry script, so they share its variables and functions (`$script:` means the entry script); `return` in a module ends that module (the entry then returns), never use `break` outside a loop there. Use `$ScriptsDir` (analyze) instead of `$PSScriptRoot`, which inside a module points at the module's folder.
+- The two query scripts are split into modules: open only the one you change. Use `$ScriptsDir` (analyze) instead of `$PSScriptRoot`, which inside a module points at the module's folder.
+- **`query\analyze\*.ps1` hold only functions** (plus constants such as `$MinChance`); loading a file runs nothing. All data travels in one hashtable, the context **`$ctx`**, passed as the first parameter: `Name $ctx $id`, `BuyCost $ctx $id $n`. `analyze.ps1` builds it step by step (`Get-AnalyzeData` -> `Add-Costs`, `Add-Catalog`, `Add-History`) and then calls one `Show-*` function with the command-line values as parameters. The header of `analyze.ps1` lists every field of `$ctx` and the one function that writes it; a new field goes into that list. A function must not read a variable it doesn't own (no `$Char`, `$Top` or `$script:x` from outside): two tests enforce this by parsing the files, so a violation fails the test run with the file, function and variable named. Caches live in `$ctx` too (`costSrc`, `thin`, `ladders`, `trendCache`, `idx`).
+- Don't name the context `$x` or any single letter: variables are case-insensitive and the modules use `$a`..`$x` for temporaries.
+- `query\ah\*.ps1` still work the old way: each command file is **dot-sourced** into `ah.ps1` and shares its variables (`$script:` means the entry script); `return` there ends the module, never use `break` outside a loop. They are 10-50 lines each, so keep them that way rather than growing shared state.
 
 | File | What it holds |
 |---|---|
-| `query\analyze\data.ps1` | `-Refresh`, loading `CraftAdvisorDB`, price sources (API snapshot / game scan / live refresh / Auctionator), the source header lines, `Name`, `Age`, `MSrc` |
-| `query\analyze\sellers.ps1` / `mysales.ps1` / `market.ps1` | `-Sellers`/`-Seller`, `-MySales`/`-Journal`, `-Market` (need only `data.ps1`) |
-| `query\analyze\costs.ps1` | owned items, `Ladder`, `FillUnit`, `BuyCost`, `MakeCost`/`UnitCost` (make-vs-buy), `SellInfo`, `VendSell`, `CraftCost`, `CraftsUntil`, `Made` |
-| `query\analyze\skillup.ps1` | Mastercraft catalog load (`$mc`, `$mcWant`), skill-up route: `SkillOptions`, `SeqRoute`, `PlanRoute`, `RouteSegments`. Loaded before `history.ps1` |
-| `query\analyze\history.ps1` | 3-hour trend (`Trend`), estimated sales (`$salesBy`, `SoldTxt`, `SoldAvg`, `SalesFlags`), `RealSell` (expected price = min(AH min, avg sold): every profit in every mode goes through it), `OutputFlags` (market flags shared by the report and `-Plan`), `LowTxt` |
-| `query\analyze\plan.ps1` / `learn.ps1` / `inventory.ps1` / `report.ps1` | `-Plan`, `-Learn`, `-Inventory`, the default report (profit table, skill-up, WORTH LEARNING, TIP, make vs buy) |
+| `query\analyze\data.ps1` | `Invoke-Refresh` (`-Refresh`), `Get-AnalyzeData` (loads `CraftAdvisorDB`, picks the price source: API snapshot / game scan / live refresh / Auctionator; prints nothing), `Write-SourceHeader` (the source lines), `Name`, `Idx`, `Age`, `MSrc`, `SellerTag`, `Get-ScanHistory` |
+| `query\analyze\sellers.ps1` / `mysales.ps1` / `market.ps1` | `Show-Sellers`, `Show-MySales`, `Show-Market` (need only `Get-AnalyzeData`) |
+| `query\analyze\costs.ps1` | `Add-Costs` (owned items, who crafts what), `Ladder`, `FillUnit`, `BuyCost`, `MakeCost`/`UnitCost` (make-vs-buy), `SellInfo`, `VendSell`, `CraftCost`, `CraftsUntil`, `Made` |
+| `query\analyze\skillup.ps1` | `Add-Catalog` (Mastercraft catalog: `$ctx.mc`, `$ctx.mcWant`; run it before `Add-History`), skill-up route: `SkillOptions`, `SeqRoute`, `PlanRoute`, `RouteSegments` |
+| `query\analyze\history.ps1` | `Add-History` (3-hour trend series and estimated sales: `$ctx.salesBy`, `$ctx.salesCov`), `Trend`, `SoldTxt`, `SoldAvg`, `SalesFlags`, `RealSell` (expected price = min(AH min, avg sold): every profit in every mode goes through it), `OutputFlags` (market flags shared by the report and `-Plan`), `LowTxt` |
+| `query\analyze\plan.ps1` / `learn.ps1` / `inventory.ps1` / `report.ps1` | `Show-Plan`, `Show-Learn`, `Show-Inventory`, `Show-Report` (profit table, skill-up, WORTH LEARNING, TIP, make vs buy) |
 | `query\ah\common.ps1` | data paths, `Get-Latest`, `Get-Index`, `Name`, `Resolve-Item`, `Get-HourlyRows`, `Get-SnapshotAt` |
 | `query\ah\index.ps1` | `Update-Index` (items.json) |
 | `query\ah\<command>.ps1` | one file per command (`find`, `price`, `history`, `lots`, `sales`, `movers`, `deals`, `top`): `ah.ps1 <command>` runs `query\ah\<command>.ps1`; a new command = a new file + a line in the `ah.ps1` header |
 
-- Dot-sourced modules share **one scope**: a variable set at the top level of a module (also inside `ForEach-Object { }`) overwrites the same name everywhere. Don't reuse the names of shared state for temporaries: `$mc` (Mastercraft catalog), `$db`, `$items`, `$mItems`, `$owned`, `$makers`, `$want`, `$salesBy`, `$salesCov`, `$wfCfg`, `$rows`. Functions have their own scope, so prefer a function for anything longer than a few lines.
+- Because the pricing functions take `$ctx`, they can be tested alone: build a small hashtable by hand and call the function (see "single functions on a hand-made context" in `tests\run-tests.ps1`). Prefer such a test to a full `analyze.ps1` run when you change one rule.
 - `SkillOptions` returns every catalog recipe the character doesn't know, including ones that are already grey (`grey = $true`): the route ignores those, WORTH LEARNING uses them.
 - `Read-ItemIndex` (`common.ps1`) is the fast read-only loader of `items.json`; `ah.ps1 index` keeps its own loader because it rewrites the file.
 - Keep `.ps1` files **ASCII-only**, because PowerShell 5.1 reads BOM-less UTF-8 as ANSI, so Cyrillic turns into mojibake.
@@ -88,5 +91,5 @@ Module rules:
 - Read settings with `Get-WfSettings` (default `%USERPROFILE%\wow-forever-ah\settings.json`); never hard-code user paths, because the skill is shared. A new setting goes into `settings.template.json` with its default, and existing users get it automatically.
 - Don't copy helpers between scripts: put them in `scripts\lib\common.ps1`. Use `$AhKeep` instead of a literal `0.95`.
 - Use the `Out-Rows` helper instead of `Format-Table`, which silently drops columns in narrow hosts.
-- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 15 s; temp fixtures only, no network, no real data). They cover the sales classification in `diff-ah.ps1` (incl. `-Rebuild`), the craft pricing, expected price, WORTH LEARNING, `-Plan`, `-Learn` and `-Inventory` in `analyze.ps1`, `status.ps1`, and `common.ps1` (incl. the Lua and CSV readers). Add a case when you change those rules.
+- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 15 s; temp fixtures only, no network, no real data). They cover the sales classification in `diff-ah.ps1` (incl. `-Rebuild`), the craft pricing, expected price, WORTH LEARNING, `-Plan`, `-Learn` and `-Inventory` in `analyze.ps1`, `status.ps1`, `common.ps1` (incl. the Lua and CSV readers), the structure rule of `querynalyze` and single pricing functions. Add a case when you change those rules.
 - Scripts that agents run must never prompt (see `setup.ps1` for the `-NonInteractive` pattern).
