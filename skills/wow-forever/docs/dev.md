@@ -6,7 +6,7 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 
 | File | What it is |
 |---|---|
-| `addon\CraftAdvisor\` | **Canonical source** of our in-game addon (`CraftAdvisor.lua`, `.toc`, and `Libs\`: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 for the minimap icon, copied unchanged from Questie's `Libs`) |
+| `addon\CraftAdvisor\` | **Canonical source** of our in-game addon (the modules listed under "Editing the addon", `.toc`, and `Libs\`: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 for the minimap icon, copied unchanged from Questie's `Libs`) |
 | `setup.cmd` → `scripts\setup\setup.ps1` | setup and updates (see `docs\setup.md`) |
 | `scripts\lib\common.ps1` | shared helpers, dot-sourced by every script: `Get-WfSettings` (settings.json with missing keys filled from the template, paths expanded), `Get-BnetApi` / `Get-BnetToken`, `Find-CraftAdvisorFile`, `Read-LuaSavedVar` (SavedVariables parser, compiled C#), `Save-GameScans` (game scan archive), `Enter-WfLock` / `Exit-WfLock` (named mutex: fetch-ah and diff-ah never run twice at once), `Read-GzipFile`, `Fmt`, `Pct`, `LocalT`, `Out-Rows`, `$AhKeep` (0.95 = after the 5% AH cut) |
 | `scripts\setup\settings.template.json` | defaults for `%USERPROFILE%\wow-forever-ah\settings.json`; also the source of defaults for keys an older settings.json lacks |
@@ -25,14 +25,36 @@ Cross-script calls use paths relative to `$PSScriptRoot` (e.g. `..\query\ah.ps1`
 
 ## Editing the addon
 
+The addon is split into modules: open only the one you change. Load order = `.toc` order.
+
+| File | What it holds |
+|---|---|
+| `Core.lua` | the shared table `ns` (`local ADDON, ns = ...`), shared state (`ns.ahOpen`, `ns.marketBusy`, `ns.charKey`, ...), helpers (`ns.Char`, `ns.Market`, `ns.Soon`, `ns.Money`, `ns.AgoText`), settings (`DEFAULTS`, `ns.Settings`), the save popup, the event dispatcher `ns.On`, `ADDON_LOADED` / login |
+| `Inventory.lua` | bags, bank, character location, auction mails (`mySales`) |
+| `Prices.lua` | Auctionator prices (`ns.RefreshPrices`), `/ca top` |
+| `Professions.lua` | recipe scans, `/ca update` (`ns.UpdateAll`) |
+| `MarketScan.lua` | full AH scan (replicate): `ns.RequestMarketScan`, `ns.PriceStats`, the 15-min limit |
+| `LiveScan.lua` | "Refresh my items" (`ns.RefreshMyItems`, state in `ns.live`) |
+| `AhLog.lua` | log of the user's own AH / mailbox actions (`ahLog`), own auctions (`ns.owned`) |
+| `UI.lua` | the CraftAdvisor window, tooltips, minimap icon |
+| `Commands.lua` | `/ca` slash commands |
+
+Module rules:
+- Each file registers its own events with `ns.On("EVENT", function(event, arg1, arg2) ... end)`. Handlers of one event run in load order, each protected (an error goes to the game's error handler and the others still run). Before `PLAYER_LOGIN` only `ADDON_LOADED` (ours) and `PLAYER_LOGIN` are delivered.
+- Code other files call is `function ns.Name()`; everything else stays `local`. Never create new globals (only `CraftAdvisorDB`, `SLASH_*`, `StaticPopupDialogs` entries).
+- Scalars that change at runtime are always read as `ns.x`, never copied into a file-level local (the copy goes stale). Functions and tables may be cached at the top of a file (`local Char = ns.Char`), but only ones defined by an **earlier** file in the `.toc`.
+- A new file must be added to the `.toc`; the user then restarts the client (`/reload` doesn't pick up new files).
+
 - Edit `addon\CraftAdvisor\` in this skill, then run `powershell -ExecutionPolicy Bypass -File "<skill>\scripts\setup\setup.ps1" -AddonOnly -NonInteractive` to copy it into the game. The user then does `/reload`. A new file in the `.toc` or a brand-new addon needs a client restart. **Never edit only the copy in the game folder.**
 - **Bump `## Version` in `CraftAdvisor.toc` on every addon change** (and the plugin `version` in `.claude-plugin/plugin.json` on release). `check-addon.ps1` compares the skill's version, the installed copy (version + hashes of all files, `Libs\` included; setup removes installed files the skill no longer ships) and `CraftAdvisorDB.addonVersion`, which the addon writes on `ADDON_LOADED`. Note: that value reaches disk only at the *next* save, so straight after a `/reload` it still shows the old build until another `/reload` or logout.
 - `.toc` needs `## Interface: 16001`. If that changes after a patch, copy the number from a working addon.
 - Use API fallbacks (`C_Container.*` or `GetContainer*`) and register events with `pcall`, because some events don't exist on this client.
 - A reference for API usage on this exact client is the source of Mastercraft (`AddOns\Mastercraft\Recipes.lua`) and Auctionator (`Source_ModernAH\`).
+- `C_AuctionHouse.GetItemCommodityStatus` takes an ItemLocation (an item in the bags) on this client and raises for an item ID.
+- Code that runs from timers or AH events must pcall and print its error: script errors are hidden by default, so a failure there just looks like the addon hanging.
 - Default WoW fonts may lack Cyrillic, so use English text on buttons.
 - Gotcha: `/ca save` writes data *before* the reload, so after updating the addon files the user must `/reload` first, or the old code writes the file.
-- Addon settings live in `CraftAdvisorDB.settings` and are changed in the CraftAdvisor window (minimap icon / `/ca`). A new setting: add it to `DEFAULTS` in `CraftAdvisor.lua`, a control in `CreateWindow`, and document it in reference.md. Scripts only read settings; the game overwrites the file on every save.
+- Addon settings live in `CraftAdvisorDB.settings` and are changed in the CraftAdvisor window (minimap icon / `/ca`). A new setting: add it to `DEFAULTS` in `Core.lua`, a control in `CreateWindow` (`UI.lua`), and document it in reference.md. Scripts only read settings; the game overwrites the file on every save.
 - All addon actions live in the CraftAdvisor window (minimap icon / `/ca`); there are no buttons on the AH frame (removed in 1.3.4 at the user's request).
 - `REPLICATE_ITEM_LIST_UPDATE` fires many times per full scan (each time more item info loads): read the replicate list once per `ReplicateItems()` call (hooked, so Auctionator's scans count too), never on every event.
 - No Lua interpreter is installed here: after an addon change ask the user to check for Lua errors in game (restart the client when the `.toc` file list changed).
