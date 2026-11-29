@@ -1,5 +1,5 @@
 # cloud-ci.ps1 - one run of the cloud collector, for the GitHub Actions workflow of the data repo
-# (github.com/<owner>/wow-forever-data, .github/workflows/collect.yml; template in docs\cloud.md).
+# (github.com/<owner>/wow-forever-data, .github/workflows/collect.yml; see docs\reference.md "Cloud data source").
 #   1. restore the data and collector state from the release (cloud-sync.ps1 -Collector)
 #   2. fetch-ah.ps1 (Battle.net API -> latest.json, history, sales estimate, item index)
 #   3. publish what changed back to the release (cloud-publish.ps1)

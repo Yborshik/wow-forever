@@ -91,7 +91,7 @@ Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE
 ## Cloud data source (`dataSource`, built 2026-11-29)
 
 `settings.json` → `dataSource`: `cloud` (default: ready-made data, no API key) or `local` (this PC calls the Battle.net API, as above). A settings file from before 1.6.0 without `dataSource` stays `local` when its API key file exists (`Get-WfSettings`); setup does the same when it has no answer. In cloud mode, `raw` files left from local mode are pruned after `rawRetentionDays`.
-- **Cloud side:** the public repo `github.com/Yborshik/wow-forever-data` runs the workflow `collect.yml` (Windows runner, cron `27,52 * * * *`, plus manual "Run workflow"). It checks out this plugin repo (`main`) and runs `collector\cloud-ci.ps1`:
+- **Cloud side:** the public repo `github.com/Yborshik/wow-forever-data` runs the workflow `collect.yml` (Windows runner, `workflow_dispatch` only). It is triggered by an external cron (a cron-job.org job POSTs `/actions/workflows/collect.yml/dispatches` at :27 and :52 UTC with a fine-grained PAT that has Actions read/write on the data repo only); GitHub's own `schedule` trigger was dropped on 2026-11-29 because it fired about 1 of 17 slots. A fork needs its own external trigger, or can add `schedule:` back and accept missed runs. Manual "Run workflow" works too. It checks out this plugin repo (`main`) and runs `collector\cloud-ci.ps1`:
   1. restore: `cloud-sync.ps1 -Collector`, which also restores `state.json`, `sales-state.json` and the newest raw file per endpoint, so diff-ah can compare with the previous snapshot;
   2. `fetch-ah.ps1`;
   3. `cloud-publish.ps1`.
@@ -103,8 +103,8 @@ Code lives in this skill folder. Settings, profile and data are in `%USERPROFILE
   - deletes files the cloud dropped, but only ones it got from the cloud;
   - `items.json`: keeps local names the cloud index lacks (in-game names), then runs `ah.ps1 index`, which makes no API calls in cloud mode, only adds names seen in game.
   - Never touches `game-scans\`, `raw\` or the CraftAdvisor data. A full first sync is about 2 MB and 3 s.
-- ah-watch in cloud mode syncs at `cloud.syncMinute` (40) instead of `fetchMinute`, and retries every `retryMinutes` while the snapshot is > 62 min old. GitHub cron runs can be 5-15 min late.
-- **Delays:** Blizzard publishes at about :22 UTC; the cloud copy is ready a few minutes after the job runs (:27 or :52 + runner start, about 1-2 min).
+- ah-watch in cloud mode syncs at `cloud.syncMinute` (40) instead of `fetchMinute`, and retries every `retryMinutes` while the snapshot is > 62 min old. The external trigger fires on time; the job itself takes 1-2 min.
+- **Delays:** Blizzard publishes at about :22 UTC; the cloud copy is ready a few minutes after the job runs (:27 or :52 UTC + about 1-2 min for the job).
 - **Other houses/regions:** use `local`, or fork the data repo, set its own `BNET_API` secret and point `cloud.repo` / `cloud.house` at it.
 
 ## Item index (`items.json`)
