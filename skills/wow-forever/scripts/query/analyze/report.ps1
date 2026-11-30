@@ -67,12 +67,11 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
         ""
         "== $($g.Group[0].char) - $($g.Group[0].prof)"
         $show = if ($All) { $g.Group } else { @($g.Group | Where-Object { $null -ne $_.profit -and $_.profit -gt 0 }) }
-        $show | Sort-Object $sortKey | ForEach-Object { [pscustomobject][ordered]@{
+        $show | Sort-Object $sortKey | ForEach-Object { JoinRow ([ordered]@{
             recipe = $_.recipe; lvl = ReqLvl $ctx $_.oid; diff = $_.diff; cost = Fmt $_.cost; sell = Fmt $_.sell
             med = if ($_.med -and $_.sell -and $_.med -gt 1.1 * $_.sell) { Fmt $_.med } else { '' }
-            profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend
-            s2h = SoldTxt $ctx $_.oid '2sc'; s7h = SoldTxt $ctx $_.oid '7h'; s24h = SoldTxt $ctx $_.oid '24h'; s7d = SoldTxt $ctx $_.oid '7d'; 'sold@' = SoldAvg $ctx $_.oid
-            now = $_.now; N10 = $(if ($null -ne $_.profit -and $_.profit -gt 0) { CraftsUntil $ctx $_.rec } else { '' }); flag = $_.flag; toBuy = $_.toBuy } } | Out-Rows
+            profit = Fmt $_.profit; 'margin%' = $_.margin; BE = Fmt $_.be; vend = Fmt $_.vend; depth = $_.depth; '3h' = $_.trend }) (SalesCols $ctx $_.oid) `
+            ([ordered]@{ now = $_.now; N10 = $(if ($null -ne $_.profit -and $_.profit -gt 0) { CraftsUntil $ctx $_.rec } else { '' }); flag = $_.flag; toBuy = $_.toBuy }) } | Out-Rows
         if (-not $All) {
             $lose = @($g.Group | Where-Object { $null -ne $_.profit -and $_.profit -le 0 } | Sort-Object profit -Descending)
             $np = @($g.Group | Where-Object { $null -eq $_.profit })
@@ -108,10 +107,9 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
             ""
             "  WORTH LEARNING (not known yet, learnable now, earns per craft):"
             $wl | ForEach-Object { $si = if ($_.oid) { SellInfo $ctx $_.oid } else { $null }
-                [pscustomobject][ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; get = $_.how; cost = Fmt $_.cost; 'profit/craft' = Fmt (-$_.net)
-                    depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' })
-                    s24h = SoldTxt $ctx $_.oid '24h'; s7d = SoldTxt $ctx $_.oid '7d'; 'sold@' = SoldAvg $ctx $_.oid
-                    note = $(if ($null -eq $bestKnown -or (-$_.net) -gt $bestKnown) { 'BEATS every known recipe' } else { '' }) } } | Out-Rows
+                JoinRow ([ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; get = $_.how; cost = Fmt $_.cost; 'profit/craft' = Fmt (-$_.net)
+                    depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }) }) (SalesCols $ctx $_.oid) `
+                    ([ordered]@{ note = $(if ($null -eq $bestKnown -or (-$_.net) -gt $bestKnown) { 'BEATS every known recipe' } else { '' }) }) } | Out-Rows
         }
         if ($rp) {
             foreach ($a in @($rp.added | Select-Object -First 3)) {

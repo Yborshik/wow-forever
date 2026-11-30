@@ -20,12 +20,12 @@ function Show-Learn($ctx, [string]$Char, [string]$Prof, [int]$Target, [bool]$Bri
             "  ROUTE:"
             $segs | ForEach-Object { $o = $_.o
                 if (-not $o) { $gap += $_.to - $_.from
-                    return [pscustomobject][ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = '(no priced recipe - gap)'; lvl = ''; colour = ''; 'crafts~' = ''; 'cost~' = ''; 'per point' = ''; get = ''; depth = ''; s24h = ''; 'sold@' = '' } }
+                    return JoinRow ([ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = '(no priced recipe - gap)'; lvl = ''; colour = ''; 'crafts~' = ''; 'cost~' = ''; 'per point' = ''; get = ''; depth = '' }) (SalesCols $ctx $null) }
                 $cr = [Math]::Ceiling($_.crafts - 0.01); $cost = $_.cost; $craftTot += $cost
                 $si = if ($o.oid) { SellInfo $ctx $o.oid } else { $null }
-                [pscustomobject][ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = $o.name; lvl = ReqLvl $ctx $o.oid; colour = ($_.cols -join '>'); 'crafts~' = $cr; 'cost~' = Fmt $cost
+                JoinRow ([ordered]@{ skill = "$($_.from)-$($_.to)"; recipe = $o.name; lvl = ReqLvl $ctx $o.oid; colour = ($_.cols -join '>'); 'crafts~' = $cr; 'cost~' = Fmt $cost
                     'per point' = Fmt ($cost / ($_.to - $_.from)); get = $(if ($o.known) { 'known' } else { "learn at $(SkillTxt $o.s $o.ss): $($o.how)" })
-                    depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }); s24h = SoldTxt $ctx $o.oid '24h'; 'sold@' = SoldAvg $ctx $o.oid } } | Out-Rows
+                    depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }) }) (SalesCols $ctx $o.oid) } | Out-Rows
             $acqTot = 0.0; foreach ($a in $rp.added) { $acqTot += $a.o.acq }
             "  Total ~$(Fmt ($craftTot + $acqTot)): crafting ~$(Fmt $craftTot) + recipes $(Fmt $acqTot)" + $(if ($gap) { "; $gap point(s) without a priced recipe (see the list below)" } else { '' }) + "  (negative = you earn)"
             if ($rp.added) {
@@ -35,9 +35,9 @@ function Show-Learn($ctx, [string]$Char, [string]$Prof, [int]$Target, [bool]$Bri
             $learnable = @($rp.all | Where-Object { -not $_.known -and -not $_.grey -and $_.s -lt $to } | Sort-Object { $_.s }, { $_.name })
             $okL = @($learnable | Where-Object { $_.ok }); $noL = @($learnable | Where-Object { -not $_.ok })
             "  RECIPES YOU CAN STILL LEARN before $to, obtainable now ($($okL.Count)):"
-            $okL | ForEach-Object { [pscustomobject][ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; learn = SkillTxt $_.s $_.ss; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost
-                'sell-5%' = $(if ($_.sell.src -eq 'vendor') { "$(Fmt $_.sell.unit) vend" } else { Fmt $_.sell.unit }); 'net/craft' = Fmt $_.net
-                s24h = SoldTxt $ctx $_.oid '24h'; 'sold@' = SoldAvg $ctx $_.oid; note = $_.note } } | Out-Rows
+            $okL | ForEach-Object { JoinRow ([ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; learn = SkillTxt $_.s $_.ss; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost
+                'sell-5%' = $(if ($_.sell.src -eq 'vendor') { "$(Fmt $_.sell.unit) vend" } else { Fmt $_.sell.unit }); 'net/craft' = Fmt $_.net }) `
+                (SalesCols $ctx $_.oid) ([ordered]@{ note = $_.note }) } | Out-Rows
             if ($noL) { "  + $($noL.Count) not obtainable now (drop/quest/world pattern not on the AH, or no price): " + (($noL | Select-Object -First 12 | ForEach-Object { "$($_.name) ($($_.s), $($_.t))" }) -join ', ') + $(if ($noL.Count -gt 12) { ', ...' } else { '' }) }
         } }
 }

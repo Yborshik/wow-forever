@@ -28,9 +28,9 @@ function Show-Inventory($ctx, [string]$Char, [int]$Top = 25) {
     "== Inventory$(if ($Char) { " of $Char" } else { ' (all scanned characters)' }): bags + bank, $($rows.Count) sellable item types, top $Top by value"
     "   AH price = min(AH min, avg really sold); value = qty x the better of AH (after the 5% cut) and vendor; own = a reagent of your known recipes"
     "   (crafting may pay more: see the default report). Soulbound items can show up with a vendor value only. $(SalesCovTxt $ctx)"
-    $rows | Select-Object -First $Top | ForEach-Object { [pscustomobject][ordered]@{
-        item = $_.item; lvl = ReqLvl $ctx $_.id; qty = $_.qty; 'AH price' = Fmt $_.unit; vend = Fmt $_.vs; value = Fmt $_.value; sell = $_.where; depth = $_.depth
-        s24h = SoldTxt $ctx $_.id '24h'; s7d = SoldTxt $ctx $_.id '7d'; 'sold@' = SoldAvg $ctx $_.id; own = $(if ($_.reagent) { 'reagent' } else { '' }) } } | Out-Rows
+    $rows | Select-Object -First $Top | ForEach-Object { JoinRow ([ordered]@{
+        item = $_.item; lvl = ReqLvl $ctx $_.id; qty = $_.qty; 'AH price' = Fmt $_.unit; vend = Fmt $_.vs; value = Fmt $_.value; sell = $_.where; depth = $_.depth }) `
+        (SalesCols $ctx $_.id) ([ordered]@{ own = $(if ($_.reagent) { 'reagent' } else { '' }) }) } | Out-Rows
     $sumAh = ($rows | Where-Object { $_.where -like 'AH*' } | Measure-Object value -Sum).Sum
     $sumV = ($rows | Where-Object { $_.where -eq 'VENDOR' } | Measure-Object value -Sum).Sum
     $sumR = ($rows | Where-Object { $_.reagent } | Measure-Object value -Sum).Sum

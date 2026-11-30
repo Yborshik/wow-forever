@@ -333,6 +333,12 @@ QuestieDB.npcData = [[return {
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn', '-Target', '30', '-Brief')
     CheckMatch 'learn -Brief keeps the route' $out '(?s)ROUTE:.*Test Gadget'
     Check 'learn -Brief drops the long list' (@($out | Where-Object { $_ -like '*RECIPES YOU CAN STILL LEARN*' }).Count) 0
+    # every table with sales shows the same columns in the same order (SalesCols): no table with only some of them
+    $heads = @()
+    foreach ($mode in @(@(), @('-Inventory'), @('-Learn', '-Target', '30'))) {
+        $heads += @(Run 'query\analyze.ps1' (@('-File', $lua, '-AhSettings', $settings, '-NoLegend') + $mode) | Where-Object { $_ -match '^\s+\S.*\bsold@' }) }
+    Check 'sales columns: tables found in the report, -Inventory and -Learn' ($heads.Count -ge 4) $true
+    Check 'sales columns: s2h s7h s24h s7d sold@ in every table' (@($heads | Where-Object { $_ -notmatch '\bs2h\s+s7h\s+s24h\s+s7d\s+sold@' }) -join ' | ') ''
 
     Write-Host 'common.ps1 (history CSV reader)'
     $cf = Join-Path $tmp 'rows.csv'
@@ -414,6 +420,8 @@ QuestieDB.npcData = [[return {
             $leaks += "$name $($fn.Name): `$$n" } } }
     Check 'module files hold only functions and constants' ($stray -join ' ') ''
     Check 'functions read only their parameters, own variables and constants' (($leaks | Select-Object -Unique) -join '; ') ''
+    $soldUse = @($modFiles | Where-Object { $_.Name -ne 'history.ps1' } | Select-String -Pattern '\bSoldTxt\b' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
+    Check 'sales columns come only from SalesCols (no SoldTxt outside history.ps1)' ($soldUse -join ' ') ''
 
     Write-Host 'analyze modules (single functions on a hand-made context)'
     foreach ($m in 'data', 'costs', 'history', 'skillup') { . (Join-Path $scripts "query\analyze\$m.ps1") }

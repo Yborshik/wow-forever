@@ -60,7 +60,12 @@ function SoldTxt($ctx, $id, $w) {   # estimated units sold in window $w ('' with
     if (-not $id -or -not $ctx.salesCov[$w]) { return '' }; $a = $ctx.salesBy[$w][[string]$id]
     if (-not $a -or $a[0] -le 0) { return '0' }; [string][int]$a[0] }
 function SoldAvg($ctx, $id) {   # avg price that really sold: 24 h, else 7 d
+    if (-not $id) { return '' }
     foreach ($w in '24h', '7d') { $a = $ctx.salesBy[$w][[string]$id]; if ($a -and $a[0] -gt 0) { return Fmt ($a[1] / $a[0]) } }; '' }
+function SalesCols($ctx, $id) {   # the sales columns every table shows, always all of them in this order ('' without an id or data)
+    [ordered]@{ s2h = SoldTxt $ctx $id '2sc'; s7h = SoldTxt $ctx $id '7h'; s24h = SoldTxt $ctx $id '24h'; s7d = SoldTxt $ctx $id '7d'; 'sold@' = SoldAvg $ctx $id } }
+function JoinRow {   # one table row from several ordered parts, keys in the given order: JoinRow $a (SalesCols $ctx $id) $b
+    $o = [ordered]@{}; foreach ($p in $args) { if ($p) { foreach ($k in $p.Keys) { $o[$k] = $p[$k] } } }; [pscustomobject]$o }
 function SalesCovTxt($ctx) {   # how much data each window really has
     $c = $ctx.salesCov; if (-not $c['2sc']) { return 'no sales data yet' }
     "s2h=last $($c['2sc']) hourly snapshots, s7h=$($c['7h'])h, s24h=$($c['24h'])h, s7d=$($c['7d'])h of data" }
