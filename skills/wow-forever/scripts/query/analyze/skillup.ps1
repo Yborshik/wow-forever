@@ -10,7 +10,10 @@ function Add-Catalog($ctx, [bool]$Load = $true) {
     $ctx.mc = $null; $ctx.mcWant = @{}; $cfg = $ctx.cfg
     $ctx.faction = if ($cfg -and $cfg.faction) { ([string]$cfg.faction).Substring(0, 1).ToUpper() } else { $null }   # H / A: skips the other faction's vendors
     if ($Load -and $cfg -and $cfg.wowPath) {
-        try { $ctx.mc = Read-MastercraftData $cfg.wowPath } catch { "WARNING: Mastercraft data unreadable: $($_.Exception.Message)" } }
+        try { $ctx.mc = Read-MastercraftData $cfg.wowPath } catch { "WARNING: Mastercraft data unreadable: $($_.Exception.Message)" }
+        foreach ($a in Get-AddonCompat $cfg.wowPath $ctx.mc) {   # silent while every addon is the checked version and reads fine
+            if ($a.problems.Count) { "COMPAT: $($a.name) $($a.version) (scripts checked against $($a.tested)): $($a.problems -join '; ') - skill-up colours, -Learn, WORTH LEARNING and TIP are unreliable until the reader is fixed (docs\dev.md `"Other addons`")" }
+            elseif ($a.changed) { "NOTE: $($a.name) $($a.version) is newer than the scripts were checked against ($($a.tested))$(if ($a.name -eq 'Mastercraft') { '; its data reads fine' }) (docs\dev.md `"Other addons`")" } } }
     if (-not $ctx.mc) { return }
     $chars = $ctx.db['chars']
     foreach ($ck in $chars.Keys) { foreach ($pk in $chars[$ck]['professions'].Keys) {

@@ -24,9 +24,13 @@ if ($wowOk) {
     $ad = @(& (Join-Path $PSScriptRoot '..\setup\check-addon.ps1') -Settings $Settings)
     $adTxt = ($ad -join ' ') -replace '^ADDON (OK|ACTION):\s*', ''
     Line 'CraftAdvisor' (($ad -join ' ') -like 'ADDON OK*') $adTxt
-    foreach ($dep in 'Auctionator', 'Mastercraft') {
-        $has = Test-Path (Join-Path $cfg.wowPath "Interface\AddOns\$dep")
-        Line $dep $has $(if ($has) { 'installed' } elseif ($dep -eq 'Auctionator') { 'missing - install it from CurseForge (required)' } else { 'missing - install it from CurseForge (no skill-up colours, -Learn, WORTH LEARNING without it)' })
+    $mc = try { Read-MastercraftData $cfg.wowPath } catch { $null }
+    foreach ($a in Get-AddonCompat $cfg.wowPath $mc) {
+        if (-not $a.version) { Line $a.name $false $(if ($a.name -eq 'Auctionator') { 'missing - install it from CurseForge (required)' } else { 'missing - install it from CurseForge (no skill-up colours, -Learn, WORTH LEARNING without it)' }); continue }
+        $txt = "$($a.version)$(if ($a.changed) { ", scripts checked against $($a.tested)" })" + $(if ($a.name -eq 'Mastercraft' -and $mc) { "; $(@($mc.recipes.Values | ForEach-Object { $_.Values }).Count) recipes, $($mc.skillup.Count) skill colours read" } else { '' })
+        if ($a.problems.Count) { Line $a.name $false "$txt - its data no longer reads right: $($a.problems -join '; ') - fix the reader (docs\dev.md `"Other addons`")" }
+        elseif ($a.changed) { Line $a.name $true "$txt - new version$(if ($a.name -eq 'Mastercraft') { ', its data reads fine' }); check what changed and update `$WfAddonCompat (docs\dev.md `"Other addons`")" }
+        else { Line $a.name $true $txt }
     }
 }
 

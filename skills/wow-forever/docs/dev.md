@@ -8,7 +8,7 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 |---|---|
 | `addon\CraftAdvisor\` | **Canonical source** of our in-game addon (the modules listed under "Editing the addon", `.toc`, and `Libs\`: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 for the minimap icon, copied unchanged from Questie's `Libs`) |
 | `setup.cmd` → `scripts\setup\setup.ps1` | setup and updates (see `docs\setup.md`) |
-| `scripts\lib\common.ps1` | shared helpers, dot-sourced by every script: `Get-WfSettings` (settings.json with missing keys filled from the template, paths expanded), `Find-CraftAdvisorFile`, `Read-LuaSavedVar` (SavedVariables parser, compiled C#), `Save-GameScans` (game scan archive), `Enter-WfLock` / `Exit-WfLock` (named mutex: one sync at a time), `Read-GzipFile`, `Fmt`, `Pct`, `LocalT`, `Out-Rows`, `$AhKeep` (0.95 = after the 5% AH cut) |
+| `scripts\lib\common.ps1` | shared helpers, dot-sourced by every script: `Read-MastercraftData`, `$WfAddonCompat` / `Get-AddonCompat` (see "Other addons"), `Get-WfSettings` (settings.json with missing keys filled from the template, paths expanded), `Find-CraftAdvisorFile`, `Read-LuaSavedVar` (SavedVariables parser, compiled C#), `Save-GameScans` (game scan archive), `Enter-WfLock` / `Exit-WfLock` (named mutex: one sync at a time), `Read-GzipFile`, `Fmt`, `Pct`, `LocalT`, `Out-Rows`, `$AhKeep` (0.95 = after the 5% AH cut) |
 | `scripts\setup\settings.template.json` | defaults for `%USERPROFILE%\wow-forever-ah\settings.json`; also the source of defaults for keys an older settings.json lacks |
 | `scripts\setup\check-addon.ps1` | addon version check: skill vs installed vs loaded in game; one `ADDON OK` / `ADDON ACTION:` line |
 | `scripts\data\archive-scans.ps1` | copies the in-game market scans held by the addon into `dataDir\game-scans\` (see reference.md "Game scan archive") on demand (analyze.ps1 does the same on every start); cheap when the game file hasn't changed |
@@ -57,6 +57,16 @@ Module rules:
 - `REPLICATE_ITEM_LIST_UPDATE` fires many times per full scan (each time more item info loads): read the replicate list once per our own `ReplicateItems()` call (hooked; other addons' calls are ignored), never on every event.
 - No automatic scans on opening windows (profession, AH): recipes and the market are scanned only by the window buttons / `/ca` commands (user request). Passive reads (bags, bank, mail, location) are fine.
 - No Lua interpreter is installed here: after an addon change ask the user to check for Lua errors in game (restart the client when the `.toc` file list changed).
+
+## Other addons (Mastercraft, Auctionator)
+
+The scripts read data of third-party addons that update on their own, so a new version can silently break a reader (Mastercraft 2.3.0 changed its file layout and the catalog read as empty, without an error). Guard:
+- **`$WfAddonCompat`** (`common.ps1`): each addon the scripts depend on, the version they were last checked against, and what is read from it. `Get-AddonVersion` reads `## Version` from the addon's `.toc`; `Get-AddonCompat` compares it and runs the data check (`Test-MastercraftData`: lines that look like recipes / colour rows but were not read, and the share of recipes with `r`, `i`, `s`, `t` and colours; ratios, so the small test catalog passes).
+- `analyze.ps1` (in `Add-Catalog`) prints **`COMPAT:`** when the data no longer reads right and **`NOTE:`** when only the version is new; nothing while all is as checked. `status.ps1` prints a line per addon (version, what was read; ACTION when the data check fails).
+- **On a `COMPAT:` line**: look at the addon's new files, fix the reader (keep the old layout working too), add a fixture for the new layout to `tests\run-tests.ps1` ("other addons" section), update `reference.md`, then set the new `tested` version and bump the plugin version.
+- **On a `NOTE:` line** (new version, data reads fine): skim what changed in the files the scripts read (header comments, keys; e.g. a field that is now missing reads fine but loses meaning, as `d` did), then set `tested` to the new version.
+- Auctionator is read only in game (CraftAdvisor `Prices.lua`, `Auctionator.API.v1`): after its version changes, check that "Auctionator prices from" in the analyze header moves after an Auctionator scan + Reload.
+- A new third-party data source gets an entry in `$WfAddonCompat`, a data check if the scripts parse its files, and a test.
 
 ## Editing the scripts
 

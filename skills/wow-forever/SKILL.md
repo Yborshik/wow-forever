@@ -21,6 +21,7 @@ Shareable skill: no personal data here. Reply in the user's language.
 3. **Run scripts** as `powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\<group>\<name>.ps1" ...` (groups: `setup`, `data`, `query`, `lib`; docs name scripts by bare name).
    - `analyze.ps1` prints an `ADDON ACTION:` line when the addon is off: do what it says (`setup.ps1 -AddonOnly -NonInteractive` is safe to run, then the user does `/reload`).
    - Data looks off / "is everything set up?" → `scripts\query\status.ps1` (read-only, one `OK`/`ACTION:` line per part).
+   - A `COMPAT:` line (another addon such as Mastercraft changed and its data no longer reads right) or a `NOTE: ... newer than the scripts were checked against`: tell the user, and offer to fix the reader (`docs\dev.md` "Other addons"); with `COMPAT:` treat skill-up colours, `-Learn`, WORTH LEARNING and TIP as unreliable.
 
 Always:
 - The game is newer than your training data: check game facts on the web (see `docs\game.md`), never from memory.

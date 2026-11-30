@@ -331,6 +331,44 @@ ns.SKILLUP = {
     Check 'ColTxt: only the colour changes still ahead' (ColTxt @(1, 15, 20, 25) 16) 'green@20 grey@25'
     Check 'CopperOf: vendor price text' (CopperOf "Sold by X`nCosts 1g 20s") 12000
 
+    # ------------------------------------------------------------------ other addons: Mastercraft 2.3.0 layout, data checks, versions
+    Write-Host 'other addons (Mastercraft layouts, compatibility check)'
+    $mcRec = Join-Path $mcDir 'RecipeData.lua'; $mcSu = Join-Path $mcDir 'SkillUpData.lua'
+    $oldRec = Get-Content $mcRec -Raw; $oldSu = Get-Content $mcSu -Raw
+    # 2.3.0 layout: P["Name"]={k=v,...}, S[id]={...}; a trainer recipe without s gets its first colour threshold
+    @'
+local ADDON, ns = ...
+local R = ns.RECIPE_INFO
+R["Testing"] = R["Testing"] or {}
+do local P = R["Testing"]
+P["Test Widget"]={i=500,t="trainer",o=2001,r="1001:2,1002:1"}
+P["Test Gadget"]={i=501,s=12,t="item",w="Recipe",p=3001,o=2002,r="1002:1",f=270,fr=4}
+end
+'@ | Set-Content $mcRec -Encoding ASCII
+    "local S = ns.SKILLUP`nS[500]={0,15,20,25}`nS[501]={12,30,35,40}" | Set-Content $mcSu -Encoding ASCII
+    $mc = Read-MastercraftData $wow
+    Check 'mastercraft 2.3.0: recipes read' ((@($mc.recipes['Testing'].Keys) | Sort-Object) -join ',') 'Test Gadget,Test Widget'
+    Check 'mastercraft 2.3.0: fields and faction' "$($mc.recipes['Testing']['Test Gadget']['p']) $($mc.recipes['Testing']['Test Gadget']['r']) $($mc.recipes['Testing']['Test Gadget']['f'])" '3001 1002:1 270'
+    Check 'mastercraft 2.3.0: trainer skill from its colours' $mc.recipes['Testing']['Test Widget']['s'] 15
+    Check 'mastercraft 2.3.0: skill colours' ($mc.skillup[[long]501] -join ',') '12,30,35,40'
+    Check 'compat: a catalog that reads right has no problems' @(Test-MastercraftData $mc).Count 0
+    # a layout the reader does not know: lines that look like recipes but none read
+    "X(`"Testing`", `"Test Widget`", {i=500,r=`"1001:2`"})" | Set-Content $mcRec -Encoding ASCII
+    CheckMatch 'compat: unknown layout is reported' (Test-MastercraftData (Read-MastercraftData $wow)) 'no recipes read from RecipeData.lua \(1 lines look like recipes\)'
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
+    CheckMatch 'compat: analyze prints a COMPAT line for unreadable data' $out 'COMPAT: Mastercraft \? \(scripts checked against [\d.]+\): no recipes read'
+    $out = Run 'query\status.ps1' @('-Settings', $settings)
+    CheckMatch 'compat: status makes it an ACTION' $out 'Mastercraft:\s+ACTION: .*its data no longer reads right'
+    # a new version whose data still reads fine: a NOTE, not an error
+    $oldRec | Set-Content $mcRec -Encoding ASCII; $oldSu | Set-Content $mcSu -Encoding ASCII
+    "## Interface: 16001`n## Version: 99.0.0" | Set-Content (Join-Path $mcDir 'Mastercraft.toc') -Encoding ASCII
+    Check 'compat: version from the .toc' (Get-AddonVersion $wow 'Mastercraft') '99.0.0'
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
+    CheckMatch 'compat: analyze notes a new version' $out 'NOTE: Mastercraft 99\.0\.0 is newer than the scripts were checked against \([\d.]+\); its data reads fine'
+    Check 'compat: no COMPAT line when it reads fine' (@($out | Where-Object { $_ -match '^COMPAT:' }).Count) 0
+    $out = Run 'query\status.ps1' @('-Settings', $settings)
+    CheckMatch 'compat: status OK with the new version noted' $out 'Mastercraft:\s+OK\s+99\.0\.0, scripts checked against [\d.]+; \d+ recipes.* - new version'
+
     # ------------------------------------------------------------------ ah.ps1 lots
     Write-Host 'ah.ps1 lots (price tiers)'
     $out = Run 'query\ah.ps1' @('lots', '1001', '-Settings', $settings)
