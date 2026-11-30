@@ -196,7 +196,8 @@ function Read-Catalog([string]$DataDir, [string]$Build, [string]$OverridesPath =
             if (-not $hits.Count) { $cat.unmatched += $(if ($o.name) { $o.name } else { "spell $($o.spell)" }); continue }
             foreach ($e in $hits) { $cat.overrides++
                 if ($o.skill) { $e['s'] = [int]$o.skill; $e['ss'] = 'override'; $c = @($e['c']); $c[0] = [int]$o.skill; $e['c'] = $c }
-                $e['k'] = if ($o.kind) { [string]$o.kind } else { 'trainer' }
+                $e['k'] = if ($o.kind) { [string]$o.kind } elseif ($o.cost -or $o.trainer -or $o.skill) { 'trainer' } else { $e['k'] }
+                if ($o.noVendor) { $drop = @($o.noVendor); foreach ($pt in @($e['p'])) { if ($pt -and $pt['v']) { $pt['v'] = @($pt['v'] | Where-Object { $drop -notcontains [string]$_['n'] }); if (-not $pt['v'].Count) { $pt['nv'] = $true } } } }
                 $tc = ConvertTo-Copper $o.cost; if ($null -ne $tc) { $e['tc'] = $tc }
                 if ($o.trainer) { $e['tn'] = [string]$o.trainer } } } }
     $cat }

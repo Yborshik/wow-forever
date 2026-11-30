@@ -71,7 +71,7 @@ function RecipeAcq($ctx, $e) {
         if ($m -and $null -ne $m['min'] -and ($null -eq $ah -or [double]$m['min'] -lt $ah)) { $ah = [double]$m['min']; $ahPat = $pt } }
     $vend = $null; $vTxt = ''; $other = $false; $rep = $null; $noNpc = $null
     foreach ($pt in @($e['p'])) { if (-not $pt -or -not $pt['b']) { continue }
-        if (-not $pt['v']) { if ($e['k'] -eq 'vendor' -and -not $pt['rep']) { $noNpc = [double]$pt['b'] }; continue }
+        if (-not $pt['v']) { if ($e['k'] -eq 'vendor' -and -not $pt['rep'] -and -not $pt['nv']) { $noNpc = [double]$pt['b'] }; continue }
         $own = @($pt['v'] | Where-Object { -not $faction -or ([string]$_['f']).Contains($faction) })
         if (-not $own.Count) { $other = $true; continue }
         if ($pt['rep']) { $rep = $pt['rep']; continue }
