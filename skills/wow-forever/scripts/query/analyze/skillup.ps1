@@ -85,6 +85,8 @@ function RecipeAcq($ctx, $e) {
         $how = 'trainer' + $(if ($null -ne $e['tc']) { " $(Fmt $e['tc'])" } else { ', cost ?' }) + $(if ($e['tn']) { ": $($e['tn'])" } else { '' }) }
     if ($null -ne $vend -and ($null -eq $acq -or $vend -lt $acq) -and ($null -eq $ah -or $vend -le $ah)) { $acq = $vend; $how = "vendor $(Fmt $vend): $vTxt" }
     if ($null -ne $ah -and ($null -eq $acq -or $ah -lt $acq)) { $acq = $ah; $how = "AH $(Fmt $ah): $($ahPat['n'])" }
+    elseif ($null -ne $ah) { $how += "; also AH $(Fmt $ah)" }   # cheaper elsewhere: still show the pattern's AH price for comparison
+    elseif ($how -like 'vendor*') { $how += '; not on the AH' }
     if ($null -eq $acq) {
         $d = (@($e['p']) | Where-Object { $_ } | ForEach-Object { [int]$_['d'] } | Measure-Object -Sum).Sum
         $how = "$($e['k'])$(if ($d) { " ($d mobs drop it)" }): not on the AH" }

@@ -182,7 +182,7 @@ CraftAdvisorDB = {
     # wago.tools DB2 exports: quoted fields may hold commas; extra columns are ignored.
     # Profession "Testing" (skill line 9001): Widget (known, trainer), Gadget (pattern 3001 from a Horde vendor, 5s), Spec (needs a
     # specialization), Gizmo (trainer, already grey at 10), plus a Season of Discovery recipe and one Recipe Registry marks as removed.
-    # Leatherworking: Barbaric Bracers (pattern 18949, 130, 20s, Joseph Moore / Saenorion), Barbaric Shoulders (trainer, CraftLib 150,
+    # Leatherworking: Barbaric Bracers (pattern 18949, 130, 20s, Horde Vendor / Saenorion; not Joseph Moore: the real overrides file drops him), Barbaric Shoulders (trainer, CraftLib 150,
     # override 12s), Mender's Leather Belt (pattern 252832, but the override says trainer 150 for 20s).
     @{
         SkillLine          = 'DisplayName_lang,Extra,ID', '"Testing",x,9001', 'Leatherworking,x,165'
@@ -261,7 +261,7 @@ QuestieDB.itemData = [[return {
     @'
 QuestieDB.npcData = [[return {
 [4225] = {'Saenorion',1002,1002,30,30,0,{[1657]={{63.69,22.28}}},nil,1657,nil,nil,80,"A","Leatherworking Supplies",6},
-[4589] = {'Joseph Moore',1002,1002,30,30,0,{[1497]={{70.07,58.44}}},nil,1497,nil,nil,68,"H","Leatherworking Supplies",6},
+[4589] = {'Horde Vendor',1002,1002,30,30,0,{[1497]={{70.07,58.44}}},nil,1497,nil,nil,68,"H","Leatherworking Supplies",6},
 [7001] = {'Vic\'s',1,1,30,30,0,{[1637]={{50.1,60.2}}},nil,1637,nil,nil,1,"H","Gadget Supplies",6},
 }]]
 '@ | Set-Content (Join-Path $src 'questie\data_Forever_foreverNpcDB.lua') -Encoding ASCII
@@ -272,7 +272,7 @@ QuestieDB.npcData = [[return {
     $c = Read-Catalog $data
     $e = $c.bySpell['23399']
     Check '18949 Pattern: Barbaric Bracers: learn 130 from the pattern, 20s' "$($e['s']) $($e['ss']) $($e['k']) $($e['p'][0]['i']) $($e['p'][0]['b'])" '130 client vendor 18949 2000'
-    Check '18949: vendors with zone and faction (QuestieDB + AreaTable)' (($e['p'][0]['v'] | ForEach-Object { "$($_['n'])/$($_['z'])/$($_['f'])/$($_['x'])" }) -join ' ') 'Saenorion/Darnassus/A/63.7 Joseph Moore/Undercity/H/70.1'
+    Check '18949: vendors with zone and faction (QuestieDB + AreaTable)' (($e['p'][0]['v'] | ForEach-Object { "$($_['n'])/$($_['z'])/$($_['f'])/$($_['x'])" }) -join ' ') 'Saenorion/Darnassus/A/63.7 Horde Vendor/Undercity/H/70.1'
     Check 'colours: orange = learn skill, yellow / grey from the client, green between' ($e['c'] -join '/') '130/155/165/175'
     $e = $c.bySpell['7151']
     Check '7151 Barbaric Shoulders: trainer 150, override cost 12s' "$($e['s']) $($e['ss']) $($e['k']) $($e['tc']) $($e['tn'])" '150 override trainer 1200 Una (Thunder Bluff)'
@@ -283,7 +283,11 @@ QuestieDB.npcData = [[return {
     Check 'specialization from the pattern (RequiredAbility)' $c.bySpell['502']['sp'] 'Fancy Testing'
     Check 'left out: removed (Recipe Registry), Season of Discovery, no category' "$($null -eq $c.bySpell['505']) $($null -eq $c.bySpell['504']) $($null -eq $c.bySpell['9001'])" 'True True True'
     Check 'overrides that match no recipe are listed' ($c.unmatched -join ',') "Dusky Leather Armor,Prowler's Leather Belt,Skirmisher's Leather Belt,Skulker's Leather Belt"
-    CheckMatch 'CATALOG header line' (Get-CatalogLine $c) '^CATALOG: build 9\.9\.9\.1, built .*; 8 recipes, learn skill: patterns 4, CraftLib 3, Recipe Registry 0, estimated 1, overrides 2'
+    CheckMatch 'CATALOG header line' (Get-CatalogLine $c) '^CATALOG: build 9\.9\.9\.1, built .*; 8 recipes, learn skill: patterns 4, CraftLib 3, Recipe Registry 0, estimated 1, overrides 3'
+    $ovf = Join-Path $data 'ov-vendor.json'
+    '{ "recipes": [ { "spell": 23399, "noVendor": ["Saenorion", "Horde Vendor"] }, { "spell": 23399, "vendor": [ { "n": "Web Seller", "z": "Orgrimmar", "f": "H" } ] } ] }' | Set-Content $ovf -Encoding UTF8
+    $cv = Read-Catalog $data -OverridesPath $ovf; $p0 = $cv.bySpell['23399']['p'][0]
+    Check 'override vendor: a seller confirmed on the web replaces "seller not in QuestieDB"' "$(($p0['v'] | ForEach-Object { "$($_['n'])/$($_['z'])/$($_['f'])" }) -join ' ') $($p0.ContainsKey('nv'))" 'Web Seller/Orgrimmar/H False'
 
     Write-Host 'analyze.ps1 (skill-up route, -Learn)'
     # Widget (known): orange to 15, then yellow/green to grey 25; it earns, so it is used while its chance is >= 30% (up to 22).
@@ -297,14 +301,17 @@ QuestieDB.npcData = [[return {
     Check 'learn: specialization recipe is never offered' (@($out | Where-Object { $_ -match 'Test Spec' }).Count) 0
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
     CheckMatch 'skill-up: chance and colour changes from the catalog' $out '(?m)^\s+Test Widget\s+optimal\s+100%\s.*yellow@15 green@20 grey@25'
-    CheckMatch 'skill-up: TIP names the recipe to get' $out "TIP: get Test Gadget \(learn at 12 \[client\]; vendor 5s00c: Vic's, Orgrimmar \(H\)\)"
+    CheckMatch 'skill-up: TIP names the recipe to get' $out "TIP: get Test Gadget \(learn at 12 \[client\]; vendor 5s00c: Vic's, Orgrimmar \(H\); not on the AH\)"
 
     Write-Host 'analyze modules (how to get a recipe: RecipeAcq)'
     foreach ($m in 'data', 'costs', 'history', 'skillup') { . (Join-Path $scripts "query\analyze\$m.ps1") }
     $h = @{ cat = $c; faction = 'H'; mItems = @{} }
-    Check 'vendor of the own faction (H)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Joseph Moore, Undercity (H)'
+    Check 'vendor of the own faction (H)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Horde Vendor, Undercity (H); not on the AH'
     $h.faction = 'A'
-    Check 'vendor of the own faction (A)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Saenorion, Darnassus (A)'
+    Check 'vendor of the own faction (A)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Saenorion, Darnassus (A); not on the AH'
+    $h.mItems = @{ '18949' = @{ min = 3000 } }
+    Check 'vendor cheaper: the pattern AH price is still shown' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Saenorion, Darnassus (A); also AH 30s00c'
+    $h.mItems = @{}
     $g = RecipeAcq $h $c.bySpell['501']
     Check 'only the other faction sells it: not obtainable, said so' "$($null -eq $g.acq) $($g.notes -join ',') | $($g.how)" 'True only other-faction vendors | vendor: not on the AH'
     $h.mItems = @{ '3001' = @{ min = 154900 } }
@@ -474,7 +481,7 @@ QuestieDB.npcData = [[return {
     Check 'new build: no ERROR' (@($out | Where-Object { $_ -like 'ERROR*' }).Count) 0
     Check 'new build: tables of older builds are removed' (Test-Path (Join-Path $cat '9.9.9.1')) $false
     $out = Run 'query\status.ps1' @('-Settings', $settings)
-    CheckMatch 'status: catalog OK line' $out 'catalog:\s+OK\s+build 9\.9\.9\.2, built .*, 8 recipes, 2 override\(s\), no recipe for override\(s\): Dusky Leather Armor'
+    CheckMatch 'status: catalog OK line' $out 'catalog:\s+OK\s+build 9\.9\.9\.2, built .*, 8 recipes, 3 override\(s\), no recipe for override\(s\): Dusky Leather Armor'
     Check 'status: no Mastercraft line any more' (@($out | Where-Object { $_ -match 'Mastercraft' }).Count) 0
 
     # an addon the tools depend on (Auctionator) got a new version: a NOTE in analyze, OK with a hint in status
