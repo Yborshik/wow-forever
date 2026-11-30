@@ -33,7 +33,7 @@ function Get-AnalyzeData([string]$File, [string]$AhSettings) {
         $ctx.cfg = Get-WfSettings $AhSettings
         $ctx.ahData = $ctx.cfg.dataDir; $ctx.scanDir = Get-GameScanDir $ctx.ahData
         # the addon holds only its last few scans: copy new ones into the archive before anything else
-        try { Save-GameScans $db $ctx.cfg } catch { $ctx.warnings += "WARNING: game scan archive failed: $($_.Exception.Message)" }
+        try { $null = Save-GameScans $db $ctx.cfg } catch { $ctx.warnings += "WARNING: game scan archive failed: $($_.Exception.Message)" }
         $lp = Join-Path $ctx.ahData 'latest.json'
         if (Test-Path $lp) {
             $al = Get-Content $lp -Raw | ConvertFrom-Json
