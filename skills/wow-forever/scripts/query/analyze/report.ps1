@@ -56,7 +56,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
     "thin-reagent = cheapest 8 price tiers don't hold enough, the rest priced at >= p25; NO-SALES = listed but nothing sold in 6+ h of data;"
     "ASK>SOLD(x) = AH min is 25%+ above the avg price that really sold (x); min<<median = one cheap lot; 1-listing;"
     "not-listed-now / stale-reagent / src=Auct = an Auctionator fallback price (may be stale); noPrice:<reagents> = no price anywhere."
-    "SKILL-UP = cheapest known recipes per expected skill point: net/craft = cost - result sold at the expected price (else to a vendor); chance from the Mastercraft colours"
+    "SKILL-UP = cheapest known recipes per expected skill point: net/craft = cost - result sold at the expected price (else to a vendor); chance from the catalog colours"
     "  (orange 100%, yellow/green (grey - skill) / (grey - yellow); without them approx. optimal 100%, medium ~60%, easy ~20%); colours = when the recipe changes colour; negative = you earn."
     "WORTH LEARNING = recipes the character can learn right now that earn per craft (same expected price); TIP = recipes that make the next 40 skill points cheaper."
     "Losing recipes are collapsed (-All lists them); several crafts: -Plan; -NoLegend hides this legend."
@@ -85,7 +85,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
         $su = @($g.Group | Where-Object { $chance.ContainsKey([string]$_.diff) -and -not $_.noPrice } | ForEach-Object {
             $oid = [string][int]$_.output
             $back = if ($null -ne $_.sellR) { $_.sellR * $_.made * $AhKeep } elseif ($ctx.items[$oid] -and $ctx.items[$oid]['vendorSell']) { [double]$ctx.items[$oid]['vendorSell'] * $_.made } else { 0 }
-            $net = $_.cost - $back; $cl = McColours $ctx $_.pk $_.rec
+            $net = $_.cost - $back; $cl = CatColours $ctx $_.pk $_.rec
             $ch = if ($cl) { Get-SkillChance $cl $_.rank } else { $chance[[string]$_.diff] }
             if ($ch -le 0) { return }
             [pscustomobject]@{ recipe = $_.recipe; oid = $oid; diff = $_.diff; ch = $ch; net = $net; per = $(if ($net -gt 0) { $net / $ch } else { $net }); depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy; cols = ColTxt $cl $_.rank } } |
@@ -97,7 +97,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
                 recipe = $_.recipe; lvl = ReqLvl $ctx $_.oid; diff = $_.diff; chance = '{0:P0}' -f $_.ch; 'net/craft' = Fmt $_.net; 'per point' = Fmt $_.per; colours = $_.cols; depth = $_.depth; flag = $_.flag; toBuy = $_.toBuy } } | Out-Rows
         }
         $g0 = $g.Group[0]
-        if (-not ($ctx.mc -and $ctx.mc.recipes[$g0.pk])) { continue }
+        if (-not ($ctx.cat -and $ctx.cat.recipes[$g0.pk])) { continue }
         # recipes the character doesn't know yet: the ones that earn now, and the ones that make levelling cheaper (the full route: -Learn)
         $rp = $null; $tipTo = [Math]::Min($g0.maxRank, $g0.rank + 40)
         if ($g0.rank -lt $g0.maxRank) { $rp = PlanRoute $ctx $g0.char $g0.pk $tipTo }
@@ -115,7 +115,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
         }
         if ($rp) {
             foreach ($a in @($rp.added | Select-Object -First 3)) {
-                "  TIP: get $($a.o.name) (learn at $($a.o.s); $($a.o.how)): " + $(if ($a.txt -like 'needed*') { "without it some levels before $tipTo have no usable recipe" } else { "saves ~$($a.txt) on the way to $tipTo" }) + $(if ($a.o.note) { " [$($a.o.note)]" } else { '' }) }
+                "  TIP: get $($a.o.name) (learn at $(SkillTxt $a.o.s $a.o.ss); $($a.o.how)): " + $(if ($a.txt -like 'needed*') { "without it some levels before $tipTo have no usable recipe" } else { "saves ~$($a.txt) on the way to $tipTo" }) + $(if ($a.o.note) { " [$($a.o.note)]" } else { '' }) }
             if ($rp.added) { "  (route with these: analyze.ps1 -Learn -Brief -Char $($g0.char) -Prof $($g0.pk) -Target $tipTo)" }
         }
     }

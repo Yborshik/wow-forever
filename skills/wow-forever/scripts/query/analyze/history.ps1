@@ -11,7 +11,7 @@ function Add-History($ctx) {
     $ctx.salesBy = @{}; $ctx.salesCov = @{}; foreach ($w in $wins.Keys) { $ctx.salesBy[$w] = @{}; $ctx.salesCov[$w] = 0 }
     $histT = $ctx.histT; if (-not $histT) { return }
 
-    $want = @{}; if ($ctx.mcWant) { foreach ($k in $ctx.mcWant.Keys) { $want[$k] = $true } }
+    $want = @{}; if ($ctx.catWant) { foreach ($k in $ctx.catWant.Keys) { $want[$k] = $true } }
     foreach ($c in $ctx.db['chars'].Values) { foreach ($p in $c['professions'].Values) { foreach ($r in $p['recipes'].Values) {
         if ($r['output']) { $want[[string][int]$r['output']] = $true }
         foreach ($rg in $r['reagents'].Values) { $want[[string][int]$rg['id']] = $true } } } }

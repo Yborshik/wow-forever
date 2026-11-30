@@ -11,7 +11,7 @@
 #   -MySales [-Days N]: own AH activity per item: posted, sold (avg price), expired, cancelled, bought, deposits.
 #   -Journal [-Days N] [-Top N]: the same events one by one, newest first (incl. gold/items taken from mail).
 #   -Learn [-Char Name] [-Prof text] [-Target N]: levelling route to skill N (default the profession's max) with known recipes
-#      plus recipes still to learn (trainer, vendor, patterns on the AH), from the Mastercraft recipe catalog.
+#      plus recipes still to learn (trainer, vendor, patterns on the AH), from the recipe catalog (data\catalog.ps1, built automatically per game build).
 #      -Brief: only the route and the recipes to get (without the long list of every learnable recipe).
 #   -NoLegend: the default report without the column/flag legend (for repeat runs in one conversation).
 #   -Inventory [-Char Name] [-Top N]: what is in bags+bank and where it sells best (AH / vendor); reagents of own recipes are marked.
@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'   # a failed read must stop the report, not prin
 #   Get-AnalyzeData (data.ps1)   db, items, mItems (prices in use), gameItems, mk, mSrc, own, cfg, ahData, scanDir, histT, apiT, apiInfo,
 #                                liveTs, liveT, liveNone, warnings, idx (cache)
 #   Add-Costs       (costs.ps1)  owned, makers, and the caches costSrc, thin, ladders
-#   Add-Catalog     (skillup.ps1) mc, mcWant, faction
+#   Add-Catalog     (skillup.ps1) cat (Read-Catalog), catWant, faction
 #   Add-History     (history.ps1) series, sAt, salesBy, salesCov, and the cache trendCache
 # Order: Get-AnalyzeData -> (sellers | mysales | market need nothing else) -> Add-Costs, Add-Catalog, Add-History -> plan | learn | inventory | report.
 $ScriptsDir = Split-Path $PSScriptRoot -Parent
@@ -46,7 +46,7 @@ if ($Market) { . "$mod\market.ps1"; Show-Market $ctx $Market; return }
 . "$mod\skillup.ps1"
 . "$mod\history.ps1"
 Add-Costs $ctx
-Add-Catalog $ctx (-not $Plan)   # before Add-History: the catalog adds the ids whose history is read
+Add-Catalog $ctx (-not $Plan) $ScriptsDir $AhSettings   # before Add-History: the catalog adds the ids whose history is read
 Add-History $ctx
 if ($Plan) { . "$mod\plan.ps1"; Show-Plan $ctx $Plan $Char; return }
 if ($Learn) { . "$mod\learn.ps1"; Show-Learn $ctx $Char $Prof $Target ([bool]$Brief); return }

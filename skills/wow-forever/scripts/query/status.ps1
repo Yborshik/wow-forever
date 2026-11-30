@@ -1,5 +1,6 @@
-# status.ps1 - read-only health check of the wow-forever tools: one line per thing, "OK" or "ACTION: what to do".
-# Changes nothing and never calls the network (setup.ps1 is the one that installs and fixes).
+# status.ps1 - health check of the wow-forever tools: one line per thing, "OK" or "ACTION: what to do".
+# Changes nothing and never calls the network (setup.ps1 is the one that installs and fixes), with one exception: when the
+# installed game build has no recipe catalog yet it runs data\catalog.ps1 (wago.tools + GitHub, a few seconds).
 # Usage: status.ps1 [-Settings path]
 param([string]$Settings = (Join-Path $env:USERPROFILE 'wow-forever-ah\settings.json'))
 $ErrorActionPreference = 'Stop'
@@ -24,15 +25,27 @@ if ($wowOk) {
     $ad = @(& (Join-Path $PSScriptRoot '..\setup\check-addon.ps1') -Settings $Settings)
     $adTxt = ($ad -join ' ') -replace '^ADDON (OK|ACTION):\s*', ''
     Line 'CraftAdvisor' (($ad -join ' ') -like 'ADDON OK*') $adTxt
-    $mc = try { Read-MastercraftData $cfg.wowPath } catch { $null }
-    foreach ($a in Get-AddonCompat $cfg.wowPath $mc) {
-        if (-not $a.version) { Line $a.name $false $(if ($a.name -eq 'Auctionator') { 'missing - install it from CurseForge (required)' } else { 'missing - install it from CurseForge (no skill-up colours, -Learn, WORTH LEARNING without it)' }); continue }
-        $txt = "$($a.version)$(if ($a.changed) { ", scripts checked against $($a.tested)" })" + $(if ($a.name -eq 'Mastercraft' -and $mc) { "; $(@($mc.recipes.Values | ForEach-Object { $_.Values }).Count) recipes, $($mc.skillup.Count) skill colours read" } else { '' })
-        if ($a.problems.Count) { Line $a.name $false "$txt - its data no longer reads right: $($a.problems -join '; ') - fix the reader (docs\dev.md `"Other addons`")" }
-        elseif ($a.changed) { Line $a.name $true "$txt - new version$(if ($a.name -eq 'Mastercraft') { ', its data reads fine' }); check what changed and update `$WfAddonCompat (docs\dev.md `"Other addons`")" }
+    foreach ($a in Get-AddonCompat $cfg.wowPath) {
+        if (-not $a.version) { Line $a.name $false 'missing - install it from CurseForge (required)'; continue }
+        $txt = "$($a.version)$(if ($a.changed) { ", scripts checked against $($a.tested)" })"
+        if ($a.changed) { Line $a.name $true "$txt - new version; check what changed and update `$WfAddonCompat (docs\dev.md `"Other addons`")" }
         else { Line $a.name $true $txt }
     }
 }
+
+# ---- recipe catalog (data\catalog.ps1): rebuilt here only when the game build changed
+$inst = if ($wowOk) { Get-InstalledBuild $cfg.wowPath } else { $null }
+$cst = Get-CatalogState $cfg.dataDir
+$built = $null
+if ($inst -and (-not $cst -or $cst.installed -ne $inst -or -not (Read-Catalog $cfg.dataDir))) {
+    $built = @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '..\data\catalog.ps1') -Settings $Settings | ForEach-Object { "$_" })[-1] }
+$cat = try { Read-Catalog $cfg.dataDir } catch { $null }
+if (-not $cat) { Line 'catalog' $false "none$(if ($built) { " ($built)" }) - run scripts\data\catalog.ps1 (needs wago.tools and GitHub once)" }
+else { $n = 0; foreach ($pc in $cat.recipes.Values) { $n += $pc.Count }
+    $old = $inst -and $cat.installed -ne $inst
+    Line 'catalog' (-not $old) ("build $($cat.build), built $(LocalT $cat.built), $n recipes, $($cat.overrides) override(s)$(if ($cat.unmatched.Count) { ", no recipe for override(s): $($cat.unmatched -join ', ')" })" +
+        $(if ($cst -and $cst.checked) { ", sources checked $(Ago $cst.checked)" } else { '' }) +
+        $(if ($old) { " - the game is now $inst and rebuilding failed: $built" } elseif (-not $inst) { ' (installed build unknown: no .build.info next to the game folder)' } else { '' })) }
 
 # ---- AH data
 $snap = Get-WfSnapshotUnix $cfg.dataDir

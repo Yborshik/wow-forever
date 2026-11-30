@@ -98,7 +98,7 @@ The skill does not call the Battle.net API. A separate public repo, **`github.co
 ## Item index (`items.json`)
 
 About 2 MB of static item data, **not AH prices** (those are in `latest.json` and `history\`). It holds ~19.6k items with `n` name, `q` quality, `c/s` class/subclass, `lvl` (item level), `rl` (required character level; 0 = none or unknown; older indexes get it backfilled once by `index`, about 100 search calls), `src`, `sell` (what a vendor pays the player: the price floor, used by `deals`) and `buy`.
-- **`buy` is Blizzard's base purchase price and exists for every item, even ones no vendor sells (e.g. Light Leather), so never use it as a reagent cost or as proof that a vendor sells the item.** For real vendor availability and prices use CraftAdvisor `vendorBuy` (Auctionator's merchant cache) or Mastercraft `VendorData.lua`.
+- **`buy` is Blizzard's base purchase price and exists for every item, even ones no vendor sells (e.g. Light Leather), so never use it as a reagent cost or as proof that a vendor sells the item.** For real vendor availability and prices of reagents use CraftAdvisor `vendorBuy` (Auctionator's merchant cache); pattern vendors are in the recipe catalog (QuestieDB).
 - Sources in order: `forever` (static-forever search), `classic` (static-classic1x search or direct `/item/{id}`; old items Forever didn't re-publish, e.g. 647 Destiny), `game` (names CraftAdvisor saw in game) and `miss` (about 200 brand-new Forever items unknown to every API, shown as `#id`; they get names after an in-game "Scan market" plus `ah.ps1 index`).
 - Built by the collector (`index.ps1` in the data repo, after every new snapshot; `-Full` there retries the unknown ids) and synced with the rest; `ah.ps1 index` here only adds names seen in game (`src = game`).
 
@@ -112,18 +112,45 @@ Facts for working on the collector; the skill itself makes no API calls. Endpoin
 - **Which house is the user's:** the API doesn't say. Each faction has several houses (one per ruleset group), and Blackwater is the neutral AH. House 113 (Horde) was chosen by comparing every house's commodity prices with in-game prices (median deviation about 16% vs 33%+ for the next one).
 - `connected-realm/index` returns 404 for Forever: use the ruleset paths.
 - In PowerShell, build URLs as `"$b/recipe/$($id)?$ns"`. `"$id?..."` breaks because `?` becomes part of the variable name.
-- Static data (`namespace=static-forever-eu`): `/profession/index`, `/profession/{id}/skill-tier/{tier}` (categories → recipes), `/recipe/{id}` = name, crafted item, quantity and reagents only. **No learn skill, source or skill-up data.** Tier min/max skill is wrong (Leatherworking says 1–75 for 593 recipes), and it includes a "SEASON OF DISCOVERY" category that may not exist in Forever. Use it only to cross-check Mastercraft.
+- Static data (`namespace=static-forever-eu`): `/profession/index`, `/profession/{id}/skill-tier/{tier}` (categories → recipes), `/recipe/{id}` = name, crafted item, quantity and reagents only. **No learn skill, source or skill-up data.** Tier min/max skill is wrong (Leatherworking says 1–75 for 593 recipes), and it includes a "SEASON OF DISCOVERY" category that may not exist in Forever. Not used: the recipe catalog comes from the client tables (see "Recipe catalog").
 - Source of these endpoint facts: public repo FrancoisCordier/forever-broke, `docs/api-notes.md`.
 
-## Mastercraft data (recipe catalog)
+## Recipe catalog (`scripts\data\catalog.ps1`, since 2.1.0)
 
-Files in `Interface\AddOns\Mastercraft\`. Since **2.3.0** (2026-11-30) they are built from the WoW Forever client tables (wago.tools); before that from Wowhead Forever. The scripts read both layouts; the version they were last checked against is in `$WfAddonCompat` (`common.ps1`, see dev.md "Other addons").
-- `RecipeData.lua` 2.3.0+: `do local P = R["Profession"]` then one line per recipe `P["Name"]={i=spell, s=skill to learn, t=trainer|start|item, w="Recipe", p=recipe item, q="item:skill,...", o=output, n=made, r="itemID:qty,...", f/fr=faction id + standing the recipe item needs, tl=tools, fo=spell focus, cm/rm=class/race mask, cd=cooldown}`. **`s` is left out for trainer recipes**: the reader uses the first non-zero colour threshold instead (an estimate). **No vendor data any more**: `d`, `v` and `t = "vendor"` are gone, vendor patterns are `t = "item"`, so `-Learn` / WORTH LEARNING see them only when the pattern is on the AH.
-- Before 2.3.0: `ns.RECIPE_INFO[profession][name] = { s, t = trainer|start|vendor|quest|drop|..., w, d = details ("Sold by X (H) - Zone", "Costs 1g 20s"), i, p, o, r, n, v = vendor NPC ids, q }`.
-- `SkillUpData.lua`: `S[spell id]={orange,yellow,green,grey}` (2.3.0+; before: `[id] = { ... }` inside `ns.SKILLUP = {`). 0 = it skips that colour.
-- `GuideFacts.lua` (2.3.0+): `G.items[id] = { vendor buy, vendor sell, stack, quality, ilvl, class }`, `G.recipeItems[id] = { spell, skill, faction, standing }`. `TrainerData.lua` / `VendorData.lua` are filled only from the player's own game (empty in a fresh install).
-- No trainer training costs.
-- Read by `Read-MastercraftData` (`common.ps1`; `Get-SkillColour` / `Get-SkillChance` turn the thresholds into a colour and a skill-up chance). `analyze.ps1` uses it for the SKILL-UP chances and colours, the `TIP:` lines and `-Learn`. Known recipes are matched by the scanned recipe `id` (= spell id), else by name. Old layout only: vendor prices come from `d` ("Costs 1g 20s"), the NPC and zone from its "Sold by" lines; `(A)`/`(H)` there is compared with the `faction` setting.
+Every recipe of the installed game build, built from public data. Nothing is read from `Interface\AddOns` (Mastercraft was used before 2.1.0 and is no longer needed), so the result doesn't depend on which addons the user has. Used for the SKILL-UP chances and colours, `TIP:`, WORTH LEARNING and `-Learn`.
+
+| Source | What is taken from it | Fetched |
+|---|---|---|
+| **wago.tools client tables** of the installed build: `https://wago.tools/db2/<Table>/csv?build=<version>` (builds: `https://wago.tools/api/builds`, key `wowf`) | recipes, reagents, output + quantity, colours, pattern items with their learn skill, vendor price and reputation, specialization, zone and faction names | once per game build (~15 MB into `catalog\<build>\db2\`) |
+| **CraftLib** `github.com/kaldown/CraftLib`, `Data/Forever/<Profession>/Recipes.lua` | learn skill of trainer recipes (`skillRequired`), source kind, specialization. **Never reagents** (its reagents are older than the client's) | commit SHA of `Data/Forever` checked at most once a day |
+| **Recipe Registry** `github.com/colettamattia91-cloud/Recipe-Registry`, `RecipeRegistry_Forever/Data/Metadata/RecipeMetadata_Generated.lua` | learn skill and source kind when CraftLib lacks them; `removed = true` = in the client tables but not in the game (left out) | same |
+| **QuestieDB** `github.com/Questie/QuestieDB` (branch master), `data/Forever/foreverItemDB.lua` + `foreverNpcDB.lua` | who sells each pattern (name, zone, x/y, faction), how many NPCs drop it, quests that reward it | same |
+| `data\trainer-overrides.json` (in this skill) | facts checked in game: learn skill, trainer fee, trainer, kind. **Win over every other source** | read on every load, no rebuild |
+
+Client tables used (column names checked on build 1.60.1.71139; `[WfCsv]::Table` throws `<table>.csv has no column X` when one changes):
+- `SkillLineAbility`: `SkillLine` (165 = Leatherworking; names from `SkillLine.DisplayName_lang`), `Spell`, `TrivialSkillLineRankLow` = turns yellow, `TrivialSkillLineRankHigh` = turns grey, `TradeSkillCategoryID` (0 = not a recipe: ranks, specializations), `AcquireMethod` (1 = learnt with the profession). **`MinSkillLineRank` is 1 for every recipe**: the client has no learn skill for trainer recipes. Green = floor((yellow + grey) / 2), which matched Mastercraft for all 2140 of its recipes and the in-game difficulty of all 61 scanned recipes.
+- `SpellName`, `SpellReagents` (`Reagent_0..7` / `ReagentCount_0..7`), `SpellEffect` (`Effect` 24 = create item: `EffectItemType`, quantity `EffectBasePointsF`).
+- `ItemSparse`: `Display_lang`, `RequiredSkill` + `RequiredSkillRank` (= exact learn skill of a pattern; 18949 Pattern: Barbaric Bracers = 165/130), `BuyPrice` (vendor price without reputation discount; 18949 = 2000), `MinFactionID` + `MinReputation` (0 Hated .. 7 Exalted), `RequiredAbility` (specialization spell).
+- Pattern -> recipe: `ItemXItemEffect` (`ItemID`, `ItemEffectID`) -> `ItemEffect` with `TriggerType` 6 -> `SpellID` is the taught recipe (18949 -> 23399 Barbaric Bracers).
+- `TradeSkillCategory` (a "SEASON OF DISCOVERY" category is left out unless Recipe Registry lists the recipe), `AreaTable` (QuestieDB zone ids = area ids), `Faction`.
+
+Learn skill (`ss` = its source, shown as `130 [client]`, `150 [CraftLib]`, `~170 [est]`): override > pattern item (`client`, exact) > CraftLib > Recipe Registry (`RR`) > estimate (`est`: yellow minus the median yellow-minus-skill gap of trainer recipes, 20 on 1.60.1). Orange = the learn skill. Trainer fees are in no source: without an override they print as `cost ?` and count as 0. Source kind: override > `AcquireMethod` 1 (`start`) > CraftLib > Recipe Registry > derived from QuestieDB (vendor / drop / quest / `item`) > `trainer`.
+
+Files in `<dataDir>\catalog\`:
+- `<build>\recipes.json`: `{v, build, installed, built, estGap, counts, dropped, sources: {wago, craftlib, rr, questie}, recipes: [...]}`, one entry per recipe: `i` spell, `n` name, `pr` profession, `o` output, `q` made (only when > 1), `r` "item:qty,...", `c` [orange, yellow, green, grey], `s` learn skill, `ss` its source, `k` kind (trainer | start | vendor | drop | quest | item | event), `sp` specialization, `p` patterns `[{i, n, s, b buy price, rep "Faction Standing", v vendors [{n, z, x, y, f A|H|AH}], d drop NPCs, qr quests}]`. Overrides add `tc` (trainer fee, copper) and `tn` (trainer) at load time. ~0.5 MB.
+- `<build>\db2\*.csv`: the wago tables (kept for rebuilds when only a GitHub source changed); other builds are deleted.
+- `src\<source>\`: the GitHub files; `state.json`: `{checked (last GitHub check), installed, build (tables used), src: {<source>: {sha, t}}}`.
+
+When it runs (one output line: `CATALOG: ...` or `ERROR: ...`):
+- no arguments: no network and instant while the catalog of the installed build exists (`<game>\..\.build.info`, row `Product` = `wowf`, column `Version`); builds it otherwise;
+- `analyze.ps1` / `status.ps1` start it themselves when the installed build has no catalog (a game patch); `analyze` then prints one `CATALOG:` header line (build, age, counts per learn-skill source, QuestieDB commit) and `status` one `catalog:` OK / ACTION line;
+- `sync.ps1` (`analyze -Refresh`) runs it with `-Update`: GitHub commit check at most once a day, a rebuild only when a source changed;
+- `-Force` rebuilds and downloads everything again; `-Offline` (or env `WF_CATALOG_OFFLINE`, the tests) never uses the network.
+- A build wago.tools hasn't processed yet: its newest `wowf` build is used and the line says so. GitHub not reachable: the old files are kept (noted in the line).
+
+Known gaps (2026-11-30): QuestieDB lists vendors for only ~290 of ~1700 patterns (e.g. none for the new Forever Mender's / Prowler's sets): those show `vendor <price>: seller not in QuestieDB`. CraftLib and Recipe Registry both lack the trainer versions of Mender's / Prowler's / Skirmisher's / Skulker's Leather Belt (they are in the overrides file). **Reagents:** for the 61 recipes the user's character knows, the scanned in-game reagents equal the client tables exactly; the user reported Barbaric Shoulders (7151) as 12x4234, 2x4236, 1x8343, 3x6260 in game, while the client tables (and the local hotfix cache `Cache\ADB\enUS\DBCache.bin`) say 8x4234, 1x4236, 2x2321. The catalog keeps the client tables; scan the recipe in game once it is learnt to compare.
+
+Read by `Read-Catalog` (`common.ps1`, applies the overrides); `Get-SkillColour` / `Get-SkillChance` turn `c` into a colour and a skill-up chance; known recipes are matched by the scanned recipe `id` (= spell id), else by name. `RecipeAcq` (`skillup.ps1`) picks how to get a recipe: trainer (fee from overrides), a pattern vendor of the own faction (setting `faction`) that needs no reputation, or the pattern on the AH; a pattern only the other faction sells counts only via the AH (`only other-faction vendors`).
 
 ## Sales estimation (built 2026-11-28; `collector\diff.ps1` in the data repo)
 

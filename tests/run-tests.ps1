@@ -33,6 +33,7 @@ $settings = Join-Path $tmp 'settings.json'
 @{ wowPath = $wow; dataDir = $data; historyDailyDays = 100 } | ConvertTo-Json | Set-Content $settings -Encoding ASCII
 
 try {
+    $env:WF_CATALOG_OFFLINE = '1'   # catalog.ps1 never touches the network in tests, also when analyze/status start it
     # ------------------------------------------------------------------ common.ps1
     Write-Host 'common.ps1'
     Check 'Fmt gold'            (Fmt 123456) '12g34s'
@@ -165,40 +166,153 @@ CraftAdvisorDB = {
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Plan', 'Nope:1')
     CheckMatch 'plan: unknown recipe is one ERROR line' $out "ERROR: 'Nope': no such recipe"
 
-    # ------------------------------------------------------------------ analyze.ps1 -Learn (Mastercraft catalog)
-    Write-Host 'analyze.ps1 (skill-up route, -Learn)'
+    # ------------------------------------------------------------------ recipe catalog (data\catalog.ps1) and analyze.ps1 -Learn
+    Write-Host 'catalog.ps1 (client tables + CraftLib + Recipe Registry + QuestieDB, offline fixtures)'
+
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn')
-    CheckMatch 'learn: no Mastercraft = one ERROR line' $out 'ERROR: Mastercraft recipe data not found'
-    $mcDir = Join-Path $wow 'Interface\AddOns\Mastercraft'; New-Item -ItemType Directory -Force -Path $mcDir | Out-Null
-    # Widget (known): orange to 15, then yellow/green to grey 25; it earns, so it is used while its chance is >= 30% (up to 22).
-    # Gadget: learn at 12 from a Horde vendor for 5s, orange to 30; Spec needs a specialization and is never offered.
+    CheckMatch 'learn: no catalog = one ERROR line' $out 'ERROR: no recipe catalog'
+    CheckMatch 'learn: catalog.ps1 says why (no installed build known)' $out 'ERROR: catalog: no installed build found'
+    # the installed build: <game>\..\.build.info, row of product wowf
+    $buildInfo = Join-Path $tmp '.build.info'
+    function Set-Build([string]$v) { "Branch!STRING:0|Active!DEC:1|Version!STRING:0|Product!STRING:0`neu|1|1.0.0.1|wow`neu|1|$v|wowf" | Set-Content $buildInfo -Encoding ASCII }
+    Set-Build '9.9.9.1'
+    Check 'installed build from .build.info (product wowf)' (Get-InstalledBuild $wow) '9.9.9.1'
+    $cat = Join-Path $data 'catalog'; $db2 = Join-Path $cat '9.9.9.1\db2'; $src = Join-Path $cat 'src'
+    foreach ($d in $db2, "$src\craftlib", "$src\rr", "$src\questie") { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+    # wago.tools DB2 exports: quoted fields may hold commas; extra columns are ignored.
+    # Profession "Testing" (skill line 9001): Widget (known, trainer), Gadget (pattern 3001 from a Horde vendor, 5s), Spec (needs a
+    # specialization), Gizmo (trainer, already grey at 10), plus a Season of Discovery recipe and one Recipe Registry marks as removed.
+    # Leatherworking: Barbaric Bracers (pattern 18949, 130, 20s, Joseph Moore / Saenorion), Barbaric Shoulders (trainer, CraftLib 150,
+    # override 12s), Mender's Leather Belt (pattern 252832, but the override says trainer 150 for 20s).
+    @{
+        SkillLine          = 'DisplayName_lang,Extra,ID', '"Testing",x,9001', 'Leatherworking,x,165'
+        SkillLineAbility   = 'ID,SkillLine,Spell,MinSkillLineRank,TrivialSkillLineRankHigh,TrivialSkillLineRankLow,TradeSkillCategoryID,AcquireMethod',
+                             '1,9001,500,1,25,15,1,0', '2,9001,501,1,40,30,1,0', '3,9001,502,1,40,30,1,0', '4,9001,503,1,8,6,1,0', '5,9001,504,1,10,10,2,0',
+                             '6,9001,505,1,10,10,1,0', '7,9001,9001,1,0,0,0,0', '11,9001,506,1,70,60,1,0', '8,165,23399,1,175,155,3,0', '9,165,7151,1,190,170,3,0', '10,165,1255075,1,155,155,3,0'
+        TradeSkillCategory = 'ID,Name_lang,ParentTradeSkillCategoryID', '1,"Gadgets, ""misc""",0', '2,SEASON OF DISCOVERY,0', '3,Leather Bracers,0'
+        SpellName          = 'ID,Name_lang', '500,Test Widget', '501,Test Gadget', '502,Test Spec', '503,Test Gizmo', '506,Test Doohickey', '504,Test Rune', '505,Test Removed', '9001,Testing',
+                             '9999,Fancy Testing', '23399,Barbaric Bracers', '7151,Barbaric Shoulders', '1255075,"Mender''s Leather Belt"'
+        SpellReagents      = 'ID,SpellID,Reagent_0,Reagent_1,Reagent_2,Reagent_3,Reagent_4,Reagent_5,Reagent_6,Reagent_7,ReagentCount_0,ReagentCount_1,ReagentCount_2,ReagentCount_3,ReagentCount_4,ReagentCount_5,ReagentCount_6,ReagentCount_7',
+                             '1,500,1001,1002,0,0,0,0,0,0,2,1,0,0,0,0,0,0', '2,501,1002,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0', '3,502,1002,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0',
+                             '4,503,1002,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0', '5,7151,4234,4236,2321,0,0,0,0,0,8,1,2,0,0,0,0,0', '6,23399,4234,4236,0,0,0,0,0,0,8,2,0,0,0,0,0,0',
+                             '7,1255075,4234,4233,5500,0,0,0,0,0,8,2,1,0,0,0,0,0', '8,506,1002,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0'
+        SpellEffect        = 'ID,Effect,EffectItemType,EffectBasePointsF,SpellID', '1,24,2001,1,500', '2,24,2002,1,501', '3,24,2003,1,502', '4,24,2001,1,503',
+                             '5,24,5964,1,7151', '6,24,18948,1,23399', '7,24,252523,1,1255075', '8,36,0,0,402265', '9,24,2004,1,506'
+        ItemSparse         = 'ID,Description_lang,Display_lang,RequiredSkill,RequiredSkillRank,BuyPrice,MinFactionID,MinReputation,RequiredAbility',
+                             '3001,"Teaches you, briefly",Pattern: Test Gadget,9001,12,500,0,0,0', '3002,,Pattern: Test Spec,9001,11,100,0,0,9999',
+                             '18949,,Pattern: Barbaric Bracers,165,130,2000,0,0,0', '252832,,Pattern: Mender''s Leather Belt,165,150,2000,0,0,0'
+        ItemEffect         = 'ID,TriggerType,SpellID', '1,6,501', '2,6,502', '3,6,23399', '4,6,1255075', '5,0,402265'
+        ItemXItemEffect    = 'ID,ItemEffectID,ItemID', '1,1,3001', '2,2,3002', '3,3,18949', '4,4,252832', '5,5,18949'
+        AreaTable          = 'ID,ZoneName,AreaName_lang', '1497,x,Undercity', '1657,x,Darnassus', '1637,x,Orgrimmar'
+        Faction            = 'ID,Name_lang', '1,Nobody'
+    }.GetEnumerator() | ForEach-Object { Set-Content (Join-Path $db2 "$($_.Key).csv") $_.Value -Encoding UTF8 }
     @'
-local ADDON, ns = ...
-ns.RECIPE_INFO = {
-    ["Testing"] = {
-        ["Test Widget"] = { s = 1, t = "trainer", w = "Trainer", i = 500, o = 2001, r = "1001:2,1002:1" },
-        ["Test Gadget"] = { s = 12, t = "vendor", w = "Vendor: Vic (H) - 5s", i = 501, d = "Sold by Vic (H) - Orgrimmar - limited stock\nCosts 5s", p = 3001, o = 2002, r = "1002:1" },
-        ["Test Spec"] = { s = 11, t = "vendor", w = "Vendor: Zed - 1s - needs Fancy Testing", i = 502, d = "Sold by Zed - Nowhere\nCosts 1s", p = 3002, o = 2003, r = "1002:1" },
+local recipes = {
+    -- Test Widget (1)
+    {
+        id = 500,
+        skillRequired = 1,
+        source = {
+            type = C.SOURCE_TYPE.TRAINER,
+        },
+    },
+    {
+        id = 503,
+        skillRequired = 5,
+        source = {
+            type = C.SOURCE_TYPE.TRAINER,
+        },
+    },
+    {
+        id = 7151,
+        name = "Barbaric Shoulders",
+        skillRequired = 150,
+        reagents = {
+            { itemId = 4234, name = "Heavy Leather", count = 99 },
+        },
+        source = {
+            type = C.SOURCE_TYPE.TRAINER,
+            npcName = "Any Leatherworking Trainer",
+        },
     },
 }
-'@ | Set-Content (Join-Path $mcDir 'RecipeData.lua') -Encoding ASCII
+'@ | Set-Content (Join-Path $src 'craftlib\Data_Forever_Leatherworking_Recipes.lua') -Encoding ASCII
     @'
-local ADDON, ns = ...
-ns.SKILLUP = {
-    [500] = { 1, 15, 20, 25 },
-    [501] = { 12, 30, 35, 40 },
-    [502] = { 11, 30, 35, 40 },
+RecipeRegistryRecipeMetadata = {
+    recipesBySpellId = {
+        [505] = {
+            profession = "testing",
+            removed = true,
+        },
+        [1255075] = {
+            profession = "leatherworking",
+            sourceKind = "vendor",
+            requiredSkill = 150,
+        },
+    },
 }
-'@ | Set-Content (Join-Path $mcDir 'SkillUpData.lua') -Encoding ASCII
+'@ | Set-Content (Join-Path $src 'rr\RecipeRegistry_Forever_Data_Metadata_RecipeMetadata_Generated.lua') -Encoding ASCII
+    @'
+QuestieDB.itemData = [[return {
+[3001] = {'Pattern: Test Gadget',nil,nil,nil,nil,nil,nil,nil,1,0,0,9,1,{7001}},
+[18949] = {'Pattern: Barbaric Bracers',nil,nil,nil,nil,nil,64,nil,31,0,0,9,1,{4225,4589}},
+}]]
+'@ | Set-Content (Join-Path $src 'questie\data_Forever_foreverItemDB.lua') -Encoding ASCII
+    @'
+QuestieDB.npcData = [[return {
+[4225] = {'Saenorion',1002,1002,30,30,0,{[1657]={{63.69,22.28}}},nil,1657,nil,nil,80,"A","Leatherworking Supplies",6},
+[4589] = {'Joseph Moore',1002,1002,30,30,0,{[1497]={{70.07,58.44}}},nil,1497,nil,nil,68,"H","Leatherworking Supplies",6},
+[7001] = {'Vic\'s',1,1,30,30,0,{[1637]={{50.1,60.2}}},nil,1637,nil,nil,1,"H","Gadget Supplies",6},
+}]]
+'@ | Set-Content (Join-Path $src 'questie\data_Forever_foreverNpcDB.lua') -Encoding ASCII
+    $out = Run 'data\catalog.ps1' @('-Settings', $settings)
+    CheckMatch 'catalog: one line, counts per learn-skill source' $out '^CATALOG: built for build 9\.9\.9\.1: 8 recipes; learn skill from patterns 4, CraftLib 3, Recipe Registry 0, estimated 1 \(yellow - 14\).*left out: 1 not in the game, 1 Season of Discovery'
+    $out = Run 'data\catalog.ps1' @('-Settings', $settings)
+    CheckMatch 'catalog: second run is instant (cache of this build)' $out '^CATALOG: up to date for build 9\.9\.9\.1'
+    $c = Read-Catalog $data
+    $e = $c.bySpell['23399']
+    Check '18949 Pattern: Barbaric Bracers: learn 130 from the pattern, 20s' "$($e['s']) $($e['ss']) $($e['k']) $($e['p'][0]['i']) $($e['p'][0]['b'])" '130 client vendor 18949 2000'
+    Check '18949: vendors with zone and faction (QuestieDB + AreaTable)' (($e['p'][0]['v'] | ForEach-Object { "$($_['n'])/$($_['z'])/$($_['f'])/$($_['x'])" }) -join ' ') 'Saenorion/Darnassus/A/63.7 Joseph Moore/Undercity/H/70.1'
+    Check 'colours: orange = learn skill, yellow / grey from the client, green between' ($e['c'] -join '/') '130/155/165/175'
+    $e = $c.bySpell['7151']
+    Check '7151 Barbaric Shoulders: trainer 150, override cost 12s' "$($e['s']) $($e['ss']) $($e['k']) $($e['tc']) $($e['tn'])" '150 override trainer 1200 Una (Thunder Bluff)'
+    Check '7151: reagents from the client tables, never from CraftLib' $e['r'] '4234:8,4236:1,2321:2'
+    $e = $c.recipes['Leatherworking']["Mender's Leather Belt"]
+    Check "Mender's Leather Belt: the override (trainer 150, 20s) wins over the pattern" "$($e['s']) $($e['ss']) $($e['k']) $($e['tc'])" '150 override trainer 2000'
+    Check 'no learn skill anywhere: yellow - the median gap of trainer recipes, marked est' "$($c.bySpell['506']['s']) $($c.bySpell['506']['ss']) $($c.bySpell['506']['c'] -join '/')" '46 est 46/60/65/70'
+    Check 'specialization from the pattern (RequiredAbility)' $c.bySpell['502']['sp'] 'Fancy Testing'
+    Check 'left out: removed (Recipe Registry), Season of Discovery, no category' "$($null -eq $c.bySpell['505']) $($null -eq $c.bySpell['504']) $($null -eq $c.bySpell['9001'])" 'True True True'
+    Check 'overrides that match no recipe are listed' ($c.unmatched -join ',') "Dusky Leather Armor,Prowler's Leather Belt,Skirmisher's Leather Belt,Skulker's Leather Belt"
+    CheckMatch 'CATALOG header line' (Get-CatalogLine $c) '^CATALOG: build 9\.9\.9\.1, built .*; 8 recipes, learn skill: patterns 4, CraftLib 3, Recipe Registry 0, estimated 1, overrides 2'
+
+    Write-Host 'analyze.ps1 (skill-up route, -Learn)'
+    # Widget (known): orange to 15, then yellow/green to grey 25; it earns, so it is used while its chance is >= 30% (up to 22).
+    # Gadget: learn at 12 from a Horde vendor for 5s, orange to 30; Spec needs a specialization and is never offered.
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-Learn', '-Target', '30')
+    CheckMatch 'learn: one CATALOG line in the header' $out '(?m)^CATALOG: build 9\.9\.9\.1, built'
     # sales data says Widget sold 0 in 24 h: the AH takes 2 crafts, after that it is priced at the vendor (5c) and Gadget is cheaper
     CheckMatch 'learn: known recipe only while the AH absorbs it' $out '(?m)^\s+10-12\s+Test Widget\s+orange\s+2\s+-12s40c\s'
-    CheckMatch 'learn: then the recipe to buy, with vendor and place' $out '(?m)^\s+12-30\s+Test Gadget\s+orange\s.*learn at 12: vendor 5s00c: Vic, Orgrimmar'
-    CheckMatch 'learn: recipe that fills a gap is marked needed' $out '(?m)^\s+Test Gadget\s+12\s.*needed: nothing else covers its levels'
+    CheckMatch 'learn: then the recipe to buy, with skill source, vendor, zone and faction' $out "(?m)^\s+12-30\s+Test Gadget\s+orange\s.*learn at 12 \[client\]: vendor 5s00c: Vic's, Orgrimmar \(H\)"
+    CheckMatch 'learn: recipe that fills a gap is marked needed' $out '(?m)^\s+Test Gadget\s+12 \[client\]\s.*needed: nothing else covers its levels'
     Check 'learn: specialization recipe is never offered' (@($out | Where-Object { $_ -match 'Test Spec' }).Count) 0
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
     CheckMatch 'skill-up: chance and colour changes from the catalog' $out '(?m)^\s+Test Widget\s+optimal\s+100%\s.*yellow@15 green@20 grey@25'
-    CheckMatch 'skill-up: TIP names the recipe to get' $out 'TIP: get Test Gadget \(learn at 12; vendor 5s00c: Vic, Orgrimmar\)'
+    CheckMatch 'skill-up: TIP names the recipe to get' $out "TIP: get Test Gadget \(learn at 12 \[client\]; vendor 5s00c: Vic's, Orgrimmar \(H\)\)"
+
+    Write-Host 'analyze modules (how to get a recipe: RecipeAcq)'
+    foreach ($m in 'data', 'costs', 'history', 'skillup') { . (Join-Path $scripts "query\analyze\$m.ps1") }
+    $h = @{ cat = $c; faction = 'H'; mItems = @{} }
+    Check 'vendor of the own faction (H)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Joseph Moore, Undercity (H)'
+    $h.faction = 'A'
+    Check 'vendor of the own faction (A)' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Saenorion, Darnassus (A)'
+    $g = RecipeAcq $h $c.bySpell['501']
+    Check 'only the other faction sells it: not obtainable, said so' "$($null -eq $g.acq) $($g.notes -join ',') | $($g.how)" 'True only other-faction vendors | vendor: not on the AH'
+    $h.mItems = @{ '3001' = @{ min = 154900 } }
+    Check 'no own-faction vendor: the pattern on the AH' (RecipeAcq $h $c.bySpell['501']).how 'AH 15g49s: Pattern: Test Gadget'
+    Check 'trainer: cost from the override' (RecipeAcq $h $c.bySpell['7151']).how 'trainer 12s00c: Una (Thunder Bluff)'
+    Check "Mender's Leather Belt: trainer 20s (override)" "$((RecipeAcq $h $c.recipes['Leatherworking']["Mender's Leather Belt"]).how) $((RecipeAcq $h $c.recipes['Leatherworking']["Mender's Leather Belt"]).acq)" 'trainer 20s00c 2000'
+    Check 'trainer without a known cost: "?", never 0' (RecipeAcq $h $c.bySpell['503']).how 'trainer, cost ?'
+    Check 'SkillTxt: source marker, ~ for estimates' "$(SkillTxt 130 'client') / $(SkillTxt 150 'est')" '130 [client] / ~150 [est]'
 
     # ------------------------------------------------------------------ expected price, WORTH LEARNING, -Inventory
     Write-Host 'analyze.ps1 (expected price, WORTH LEARNING, -Inventory)'
@@ -207,15 +321,12 @@ ns.SKILLUP = {
     CheckMatch 'inventory: value after the cut, reagent of an own recipe marked' $out '(?m)^\s+Test Ore\s+4\s+1s00c\s+-\s+3s80c\s+AH\b.*reagent'
     # Widget is listed at 10s but 4 units really sold at 5s on average: profit = 500 x 0.95 - 330
     Add-Content $csv "$($now - 1800),2001,$($now - 5400),4,2000,0,0,0,0,0" -Encoding ASCII
-    # Gizmo: a trainer recipe learnable at 5 (the character has 10) that is already grey - useless for skill, but it earns
-    (Get-Content (Join-Path $mcDir 'RecipeData.lua') -Raw).Replace('["Test Spec"]', '["Test Gizmo"] = { s = 5, t = "trainer", w = "Trainer", i = 503, o = 2001, r = "1002:1" },' + "`n" + '        ["Test Spec"]') |
-        Set-Content (Join-Path $mcDir 'RecipeData.lua') -Encoding ASCII
-    (Get-Content (Join-Path $mcDir 'SkillUpData.lua') -Raw).Replace('[502]', "[503] = { 5, 6, 7, 8 },`n    [502]") | Set-Content (Join-Path $mcDir 'SkillUpData.lua') -Encoding ASCII
+    # Gizmo (in the catalog): a trainer recipe learnable at 5 (the character has 10) that is already grey - useless for skill, but it earns
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
     $row = @($out | Where-Object { $_ -match '^\s+Test Widget\s+optimal\s+3s30c' })[0]
     CheckMatch 'profit uses what buyers really paid, the asking price stays in sell' $row '\s3s30c\s+10s00c\s+1s45c\s+44\s'
     CheckMatch 'the gap is flagged' $row 'ASK>SOLD\(5s00c\)'
-    CheckMatch 'worth learning: a grey recipe that earns, compared with the known ones' $out '(?m)^\s+Test Gizmo\s+trainer \(fee not known\)\s+30c\s+4s45c\s.*BEATS every known recipe'
+    CheckMatch 'worth learning: a grey recipe that earns, compared with the known ones' $out '(?m)^\s+Test Gizmo\s+trainer, cost \?\s+30c\s+4s45c\s.*BEATS every known recipe'
     Check 'legend is printed by default' (@($out | Where-Object { $_ -like 'Columns: *' }).Count) 1
     $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
     Check '-NoLegend hides it' (@($out | Where-Object { $_ -like 'Columns: *' }).Count) 0
@@ -329,45 +440,43 @@ ns.SKILLUP = {
     $rt = SeqRoute @(@{ name = 'A'; ch = [double[]](1, 1); net = 10.0; netV = 10.0; cap = 1e9 }, @{ name = 'B'; ch = [double[]](0.5, 0.2); net = 4.0; netV = 4.0; cap = 1e9 }) 2
     Check 'SeqRoute: cheapest per expected point, low chances skipped' "$(($rt.pick | ForEach-Object { $_.name }) -join ',') $($rt.total)" 'B,A 18'
     Check 'ColTxt: only the colour changes still ahead' (ColTxt @(1, 15, 20, 25) 16) 'green@20 grey@25'
-    Check 'CopperOf: vendor price text' (CopperOf "Sold by X`nCosts 1g 20s") 12000
+    Check 'ConvertTo-Copper: text and numbers' "$(ConvertTo-Copper '12s') $(ConvertTo-Copper '1g 20s') $(ConvertTo-Copper 2000) $($null -eq (ConvertTo-Copper 'abc'))" '1200 12000 2000 True'
+    $qf = Join-Path $tmp 'q.csv'; Set-Content $qf @('a,ID,b', '"x, ""y""",7,"two', 'lines"', '1,8,') -Encoding UTF8
+    $qt = [WfCsv]::Table($qf, [string[]]@('b', 'ID', 'a'))
+    Check 'csv table: quoted commas, quotes and line breaks; columns by name' (($qt | ForEach-Object { $_ -join '|' }) -join ' ; ') "two`r`nlines|7|x, `"y`" ; |8|1"
+    $err = try { [WfCsv]::Table($qf, [string[]]@('Nope')) } catch { $_.Exception.InnerException.Message }
+    Check 'csv table: a missing column is named' $err 'q.csv has no column Nope'
+    $lf = Join-Path $tmp 'q.lua'; Set-Content $lf @('X = [[return {', "[1] = {'a\'b',nil,{[5]={{1.5,2}}},'AH'},", '[2] = {broken', "[3] = {'c'},", '}]]') -Encoding ASCII
+    $pl = [WfLua]::ParseLines($lf, $null)
+    Check 'lua lines: one entry per line, nil keeps positions, bad lines skipped' "$($pl['1']['1']) $($pl['1']['3']['5']['1']['1']) $($pl['1']['4']) $($pl.ContainsKey('2')) $($pl['3']['1'])" "a'b 1.5 AH False c"
+    Check 'lua lines: only the wanted ids' (@([WfLua]::ParseLines($lf, @{ '3' = $true }).Keys) -join ',') '3'
 
-    # ------------------------------------------------------------------ other addons: Mastercraft 2.3.0 layout, data checks, versions
-    Write-Host 'other addons (Mastercraft layouts, compatibility check)'
-    $mcRec = Join-Path $mcDir 'RecipeData.lua'; $mcSu = Join-Path $mcDir 'SkillUpData.lua'
-    $oldRec = Get-Content $mcRec -Raw; $oldSu = Get-Content $mcSu -Raw
-    # 2.3.0 layout: P["Name"]={k=v,...}, S[id]={...}; a trainer recipe without s gets its first colour threshold
-    @'
-local ADDON, ns = ...
-local R = ns.RECIPE_INFO
-R["Testing"] = R["Testing"] or {}
-do local P = R["Testing"]
-P["Test Widget"]={i=500,t="trainer",o=2001,r="1001:2,1002:1"}
-P["Test Gadget"]={i=501,s=12,t="item",w="Recipe",p=3001,o=2002,r="1002:1",f=270,fr=4}
-end
-'@ | Set-Content $mcRec -Encoding ASCII
-    "local S = ns.SKILLUP`nS[500]={0,15,20,25}`nS[501]={12,30,35,40}" | Set-Content $mcSu -Encoding ASCII
-    $mc = Read-MastercraftData $wow
-    Check 'mastercraft 2.3.0: recipes read' ((@($mc.recipes['Testing'].Keys) | Sort-Object) -join ',') 'Test Gadget,Test Widget'
-    Check 'mastercraft 2.3.0: fields and faction' "$($mc.recipes['Testing']['Test Gadget']['p']) $($mc.recipes['Testing']['Test Gadget']['r']) $($mc.recipes['Testing']['Test Gadget']['f'])" '3001 1002:1 270'
-    Check 'mastercraft 2.3.0: trainer skill from its colours' $mc.recipes['Testing']['Test Widget']['s'] 15
-    Check 'mastercraft 2.3.0: skill colours' ($mc.skillup[[long]501] -join ',') '12,30,35,40'
-    Check 'compat: a catalog that reads right has no problems' @(Test-MastercraftData $mc).Count 0
-    # a layout the reader does not know: lines that look like recipes but none read
-    "X(`"Testing`", `"Test Widget`", {i=500,r=`"1001:2`"})" | Set-Content $mcRec -Encoding ASCII
-    CheckMatch 'compat: unknown layout is reported' (Test-MastercraftData (Read-MastercraftData $wow)) 'no recipes read from RecipeData.lua \(1 lines look like recipes\)'
-    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
-    CheckMatch 'compat: analyze prints a COMPAT line for unreadable data' $out 'COMPAT: Mastercraft \? \(scripts checked against [\d.]+\): no recipes read'
+    # ------------------------------------------------------------------ new game build: catalog rebuilt by analyze / status
+    Write-Host 'catalog: new game build, addon versions'
+    Set-Build '9.9.9.2'   # no wago tables for it offline: the rebuild fails, the old catalog stays in use and says so
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
+    CheckMatch 'new build: analyze starts catalog.ps1, its ERROR is shown' $out 'ERROR: catalog: no wago tables for build 9\.9\.9\.2'
+    CheckMatch 'new build: the old catalog is used and marked OLD' $out 'CATALOG: build 9\.9\.9\.1, .*OLD: the game is now 9\.9\.9\.2'
     $out = Run 'query\status.ps1' @('-Settings', $settings)
-    CheckMatch 'compat: status makes it an ACTION' $out 'Mastercraft:\s+ACTION: .*its data no longer reads right'
-    # a new version whose data still reads fine: a NOTE, not an error
-    $oldRec | Set-Content $mcRec -Encoding ASCII; $oldSu | Set-Content $mcSu -Encoding ASCII
-    "## Interface: 16001`n## Version: 99.0.0" | Set-Content (Join-Path $mcDir 'Mastercraft.toc') -Encoding ASCII
-    Check 'compat: version from the .toc' (Get-AddonVersion $wow 'Mastercraft') '99.0.0'
-    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings)
-    CheckMatch 'compat: analyze notes a new version' $out 'NOTE: Mastercraft 99\.0\.0 is newer than the scripts were checked against \([\d.]+\); its data reads fine'
-    Check 'compat: no COMPAT line when it reads fine' (@($out | Where-Object { $_ -match '^COMPAT:' }).Count) 0
+    CheckMatch 'new build: status makes it an ACTION' $out 'catalog:\s+ACTION: build 9\.9\.9\.1, .*the game is now 9\.9\.9\.2 and rebuilding failed'
+    Copy-Item (Join-Path $cat '9.9.9.1') (Join-Path $cat '9.9.9.2') -Recurse   # the tables of the new build are there now
+    Remove-Item (Join-Path $cat '9.9.9.2\recipes.json')
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
+    CheckMatch 'new build: rebuilt automatically, one CATALOG line' $out '(?m)^CATALOG: build 9\.9\.9\.2, built'
+    Check 'new build: no ERROR' (@($out | Where-Object { $_ -like 'ERROR*' }).Count) 0
+    Check 'new build: tables of older builds are removed' (Test-Path (Join-Path $cat '9.9.9.1')) $false
     $out = Run 'query\status.ps1' @('-Settings', $settings)
-    CheckMatch 'compat: status OK with the new version noted' $out 'Mastercraft:\s+OK\s+99\.0\.0, scripts checked against [\d.]+; \d+ recipes.* - new version'
+    CheckMatch 'status: catalog OK line' $out 'catalog:\s+OK\s+build 9\.9\.9\.2, built .*, 8 recipes, 2 override\(s\), no recipe for override\(s\): Dusky Leather Armor'
+    Check 'status: no Mastercraft line any more' (@($out | Where-Object { $_ -match 'Mastercraft' }).Count) 0
+
+    # an addon the tools depend on (Auctionator) got a new version: a NOTE in analyze, OK with a hint in status
+    $auDir = Join-Path $wow 'Interface\AddOns\Auctionator'; New-Item -ItemType Directory -Force -Path $auDir | Out-Null
+    "## Interface: 16001`n## Version: 99.0.0" | Set-Content (Join-Path $auDir 'Auctionator.toc') -Encoding ASCII
+    Check 'compat: version from the .toc' (Get-AddonVersion $wow 'Auctionator') '99.0.0'
+    $out = Run 'query\analyze.ps1' @('-File', $lua, '-AhSettings', $settings, '-NoLegend')
+    CheckMatch 'compat: analyze notes a new version' $out 'NOTE: Auctionator 99\.0\.0 is newer than the scripts were checked against \([\d.]+\)'
+    $out = Run 'query\status.ps1' @('-Settings', $settings)
+    CheckMatch 'compat: status OK with the new version noted' $out 'Auctionator:\s+OK\s+99\.0\.0, scripts checked against [\d.]+ - new version'
 
     # ------------------------------------------------------------------ ah.ps1 lots
     Write-Host 'ah.ps1 lots (price tiers)'

@@ -97,7 +97,7 @@ Get-ChildItem $dstAddon -Recurse -File | Where-Object { -not $keep[$_.FullName.S
 Write-Ok "installed to $dstAddon"
 $summary.addon = if ($firstInstall) { 'installed-new (restart the game client)' } elseif ($tocChanged) { 'updated with new files (restart the game client; /reload is not enough)' } else { 'updated (/reload in game)' }
 if ($AddonOnly) { Write-Summary 0 }
-foreach ($dep in 'Auctionator', 'Mastercraft') {
+foreach ($dep in @('Auctionator')) {
     $ok = Test-Path (Join-Path $addons $dep)
     if ($ok) { Write-Ok "$dep found" } else { Write-Warn2 "$dep is missing - install it from CurseForge" }
     $summary[$dep.ToLower()] = if ($ok) { 'found' } else { 'missing (CurseForge)' }
@@ -108,6 +108,12 @@ Write-Step 'Auction house data'
 $cfgNow = Get-WfSettings $settingsPath
 Write-Ok "hourly data for $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house) from github.com/$($cfgNow.cloud.repo) (no API key needed)"
 $summary.ahData = "$($cfgNow.cloud.repo) ($($cfgNow.cloud.region) house $($cfgNow.cloud.house))"
+
+# ---------- 4b. recipe catalog (wago.tools client tables + CraftLib + Recipe Registry + QuestieDB) ----------
+Write-Step 'Recipe catalog'
+$catLine = @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here '..\data\catalog.ps1') -Settings $settingsPath | ForEach-Object { "$_" })[-1]
+if ($catLine -like 'CATALOG*') { Write-Ok $catLine } else { Write-Warn2 $catLine }
+$summary.catalog = $catLine
 
 # ---------- 5. personal profile for Claude ----------
 Write-Step 'Profile for Claude'

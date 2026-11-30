@@ -143,46 +143,75 @@ function Read-ItemIndex([string]$DataDir) {
     @{}
 }
 
-# Mastercraft recipe catalog (Interface\AddOns\Mastercraft, generated from Wowhead Forever; see reference.md):
-#   .recipes[profession][name] = @{ name; s = skill to learn; t = source type; w = where; d = details; i = spell id;
-#                                   p = recipe item; q = alt recipe items (ids; the file has "item:skill"); o = output; n = made; r = reagents "id:qty,...";
-#                                   f/fr = faction id + standing the recipe item needs (2.3.0+) }
-#   .skillup[spell id] = int[4] { orange, yellow, green, grey } (the skill it turns that colour at; 0 = skips it)
-# Mastercraft 2.3.0 changed the layout (P["Name"]={k=v,...}, S[id]={a,b,c,d}), dropped vendor details (d, t = "vendor": vendor patterns
-# are now t = "item") and leaves s out for trainer recipes; both layouts are read.
-# $null when the addon is not installed.
-function Read-MastercraftData([string]$WowPath) {
-    $dir = Join-Path $WowPath 'Interface\AddOns\Mastercraft'
-    $rf = Join-Path $dir 'RecipeData.lua'; $sf = Join-Path $dir 'SkillUpData.lua'
-    if (-not (Test-Path $rf) -or -not (Test-Path $sf)) { return $null }
-    $rec = @{}; $prof = $null; $seen = 0; $suSeen = 0   # seen = lines that look like a recipe / colour row, parsed or not (Test-MastercraftData)
-    foreach ($l in [IO.File]::ReadLines($rf)) {
-        if ($l -match '\bi\s*=\s*\d+' -and $l -match '\br\s*=\s*"') { $seen++ }
-        # profession: old '    ["Alchemy"] = {', 2.3.0+ 'do local P = R["Alchemy"]'
-        if ($l -match '^    \["([^"]+)"\] = \{\s*$' -or $l -match '^do local P = R\["([^"]+)"\]') { $prof = $Matches[1]; if (-not $rec[$prof]) { $rec[$prof] = @{} }; continue }
-        # recipe: old '        ["Name"] = { k = v, ... },', 2.3.0+ 'P["Name"]={k=v,...}'
-        if (-not $prof -or $l -notmatch '^\s*P?\["((?:[^"\\]|\\.)+)"\]\s*=\s*\{\s*(.*?)\s*\},?\s*$') { continue }
-        $name = $Matches[1] -replace '\\(.)', '$1'; $body = $Matches[2]; $e = @{ name = $name }
-        foreach ($k in 't', 'w', 'd', 'r', 'q') { if ($body -match "(?:^|,\s*)$k\s*=\s*`"((?:[^`"\\]|\\.)*)`"") { $e[$k] = $Matches[1] -replace '\\n', "`n" -replace '\\(.)', '$1' } }
-        $bare = $body -replace '"(?:[^"\\]|\\.)*"', '""'   # numbers only outside strings
-        foreach ($k in 's', 'i', 'p', 'o', 'n', 'f', 'fr') { if ($bare -match "(?:^|,\s*)$k\s*=\s*(\d+)") { $e[$k] = [long]$Matches[1] } }
-        if ($e['q']) { $e['q'] = @($e['q'] -split ',' | ForEach-Object { [long]($_ -split ':')[0] }) }   # "item:skill,..."
-        $rec[$prof][$name] = $e }
-    $su = @{}
-    foreach ($l in [IO.File]::ReadLines($sf)) {
-        if ($l -match '\{\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\}') { $suSeen++ }
-        if ($l -match '^\s*S?\[(\d+)\]\s*=\s*\{\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\s*\}') { $su[[long]$Matches[1]] = [int[]]@($Matches[2], $Matches[3], $Matches[4], $Matches[5]) } }
-    # no s (2.3.0+ trainer recipes): the first colour threshold the recipe has is the skill it is learnable at
-    foreach ($pc in $rec.Values) { foreach ($e in $pc.Values) { if ($null -eq $e['s'] -and $e['i'] -and $su[[long]$e['i']]) {
-        $c = $su[[long]$e['i']]; $e['s'] = [long]$(if ($c[0] -gt 0) { $c[0] } elseif ($c[1] -gt 0) { $c[1] } else { $c[2] }) } } }
-    @{ recipes = $rec; skillup = $su; seen = $seen; suSeen = $suSeen }
-}
+# ---------- recipe catalog (scripts\data\catalog.ps1 builds it; docs\reference.md "Recipe catalog") ----------
+function Get-CatalogDir([string]$DataDir) { Join-Path $DataDir 'catalog' }
+# Version of the installed game build: <game>\..\.build.info, the row whose Product is wowf. $null when not found.
+function Get-InstalledBuild([string]$WowPath) {
+    if (-not $WowPath) { return $null }
+    $bi = Join-Path (Split-Path $WowPath -Parent) '.build.info'
+    if (-not (Test-Path $bi)) { return $null }
+    $lines = @([IO.File]::ReadAllLines($bi) | Where-Object { $_ })
+    if ($lines.Count -lt 2) { return $null }
+    $h = @($lines[0] -split '\|' | ForEach-Object { ($_ -split '!')[0] })
+    $iv = [array]::IndexOf($h, 'Version'); $ip = [array]::IndexOf($h, 'Product')
+    if ($iv -lt 0 -or $ip -lt 0) { return $null }
+    foreach ($l in $lines | Select-Object -Skip 1) { $f = $l -split '\|'; if ($f.Count -gt [Math]::Max($iv, $ip) -and $f[$ip] -eq 'wowf') { return $f[$iv] } }
+    $null }
+# catalog\state.json (installed build the catalog was built for, data build, GitHub SHAs), $null when there is none
+function Get-CatalogState([string]$DataDir) {
+    $p = Join-Path (Get-CatalogDir $DataDir) 'state.json'
+    if (Test-Path $p) { try { return (Get-Content $p -Raw | ConvertFrom-Json) } catch { } }
+    $null }
+# "12s", "1g 20s", "1g20s50c", 1200 -> copper; $null for anything else
+function ConvertTo-Copper($v) {
+    if ($null -eq $v -or "$v" -eq '') { return $null }
+    if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) { return [double]$v }
+    $s = ([string]$v).Trim(); if ($s -match '^\d+$') { return [double]$s }
+    if ($s -notmatch '^(\s*\d+\s*[gsc]\s*)+$') { return $null }
+    $c = 0.0; foreach ($m in [regex]::Matches($s, '(\d+)\s*([gsc])')) { $c += [double]$m.Groups[1].Value * @{ g = 10000; s = 100; c = 1 }[$m.Groups[2].Value] }; $c }
+# The catalog of a build (default: the one state.json names) with the overrides file applied. $null when there is none.
+#   .recipes[profession][name] = entry, .bySpell[spell id] = entry; entry keys (recipes.json, see reference.md):
+#   i spell, n name, pr profession, o output item, q made (default 1), r "item:qty,...", c [orange (= learn skill), yellow, green, grey],
+#   s learn skill, ss its source (client | CraftLib | RR | est | override), k source kind (trainer | start | vendor | drop | quest | item | ...),
+#   sp specialization needed, p patterns [{ i, n, s, b buy price, rep "Faction Standing", v vendors [{ n, z, x, y, f A|H|AH }], d drops, qr quests }],
+#   tc trainer cost (copper, overrides only), tn trainer (overrides only)
+function Read-Catalog([string]$DataDir, [string]$Build, [string]$OverridesPath = (Join-Path $WfLibDir '..\..\data\trainer-overrides.json')) {
+    if (-not $Build) { $s = Get-CatalogState $DataDir; if ($s) { $Build = [string]$s.build } }
+    if (-not $Build) { return $null }
+    $p = Join-Path (Get-CatalogDir $DataDir) "$Build\recipes.json"
+    if (-not (Test-Path $p)) { return $null }
+    Add-Type -AssemblyName System.Web.Extensions
+    $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = [int]::MaxValue
+    $d = $js.DeserializeObject([IO.File]::ReadAllText($p))
+    $cat = @{ build = $d['build']; installed = $d['installed']; built = [long]$d['built']; estGap = $d['estGap']; counts = $d['counts']; sources = $d['sources']
+        recipes = @{}; bySpell = @{}; overrides = 0; unmatched = @(); path = $p }
+    foreach ($e in $d['recipes']) { $pr = [string]$e['pr']; if (-not $cat.recipes[$pr]) { $cat.recipes[$pr] = @{} }
+        $nm = [string]$e['n']; $old = $cat.recipes[$pr][$nm]
+        if (-not $old -or [int]$e['s'] -lt [int]$old['s']) { $cat.recipes[$pr][$nm] = $e }   # same name twice (faction variants): the one learnt first
+        $cat.bySpell[[string]$e['i']] = $e }
+    if ($OverridesPath -and (Test-Path $OverridesPath)) {
+        $ov = Get-Content $OverridesPath -Raw | ConvertFrom-Json
+        foreach ($o in @($ov.recipes)) { if (-not $o) { continue }
+            $hits = @(if ($o.spell) { $cat.bySpell[[string]$o.spell] } elseif ($o.name) { foreach ($pc in $cat.recipes.Values) { $pc[[string]$o.name] } }) | Where-Object { $_ }
+            if (-not $hits.Count) { $cat.unmatched += $(if ($o.name) { $o.name } else { "spell $($o.spell)" }); continue }
+            foreach ($e in $hits) { $cat.overrides++
+                if ($o.skill) { $e['s'] = [int]$o.skill; $e['ss'] = 'override'; $c = @($e['c']); $c[0] = [int]$o.skill; $e['c'] = $c }
+                $e['k'] = if ($o.kind) { [string]$o.kind } else { 'trainer' }
+                $tc = ConvertTo-Copper $o.cost; if ($null -ne $tc) { $e['tc'] = $tc }
+                if ($o.trainer) { $e['tn'] = [string]$o.trainer } } } }
+    $cat }
+# one line about the catalog for analyze headers: build, age, counts, sources
+function Get-CatalogLine($Cat) {
+    if (-not $Cat) { return 'CATALOG: none' }
+    $c = $Cat.counts; $n = 0; foreach ($pc in $Cat.recipes.Values) { $n += $pc.Count }
+    $age = [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $Cat.built) / 3600)
+    "CATALOG: build $($Cat.build), built $(LocalT $Cat.built) ($(if ($age -lt 48) { "$age h" } else { "$([int]($age / 24)) days" }) ago); $n recipes, learn skill: patterns $($c['client']), CraftLib $($c['CraftLib']), Recipe Registry $($c['RR']), estimated $($c['est']), overrides $($Cat.overrides)" +
+        $(if ($Cat.unmatched.Count) { " (no recipe for: $($Cat.unmatched -join ', '))" }) + "; vendors: QuestieDB $(([string]$Cat.sources['questie']) -replace '^(.{7}).*', '$1')" }
 
-# ---------- other addons: versions and data checks ----------
-# Third-party addons whose data the scripts read, and the version that reading was last checked against.
+# ---------- other addons: versions ----------
+# Third-party addons the tools depend on, and the version they were last checked against.
 # After checking a new version (docs\dev.md "Other addons") put its number here.
 $WfAddonCompat = [ordered]@{
-    Mastercraft = @{ tested = '2.3.0'; reads = 'RecipeData.lua + SkillUpData.lua (skill-up colours, -Learn, WORTH LEARNING, TIP)' }
     Auctionator = @{ tested = '357'; reads = 'in game, through CraftAdvisor (Auctionator.API.v1): fallback prices, vendor-buy prices' }
 }
 function Get-AddonVersion([string]$WowPath, [string]$Name) {   # "## Version:" of Interface\AddOns\<Name>\<Name>.toc; $null = not installed, '?' = no version found
@@ -191,25 +220,11 @@ function Get-AddonVersion([string]$WowPath, [string]$Name) {   # "## Version:" o
     if (-not (Test-Path $toc)) { return '?' }
     foreach ($l in [IO.File]::ReadLines($toc)) { if ($l -match '^##\s*Version:\s*(.+?)\s*$') { return $Matches[1] } }
     '?' }
-# what looks wrong in a Read-MastercraftData result (empty = it reads fine). Ratios only, so a tiny test catalog passes too.
-function Test-MastercraftData($mc) {
-    if (-not $mc) { return @('recipe data not readable') }
-    $p = @(); $all = @($mc.recipes.Values | ForEach-Object { $_.Values }); $n = $all.Count
-    if (-not $n) { return @("no recipes read from RecipeData.lua ($($mc.seen) lines look like recipes): the file format changed") }
-    if ($mc.seen -gt $n * 1.05) { $p += "only $n of $($mc.seen) recipe lines read" }
-    if (-not $mc.skillup.Count) { $p += "no skill colours read from SkillUpData.lua ($($mc.suSeen) lines look like them)" }
-    elseif ($mc.suSeen -gt $mc.skillup.Count * 1.05) { $p += "only $($mc.skillup.Count) of $($mc.suSeen) skill colour lines read" }
-    $share = { param($f) [Math]::Round(100.0 * @($all | Where-Object $f).Count / $n) }
-    foreach ($c in @(@('reagents (r)', { $_['r'] }), @('a spell id (i)', { $_['i'] }), @('a skill to learn (s)', { $null -ne $_['s'] }), @('a source type (t)', { $_['t'] }))) {
-        $pc = & $share $c[1]; if ($pc -lt 90) { $p += "only $pc% of recipes have $($c[0])" } }
-    if ($mc.skillup.Count) { $pc = & $share { $_['i'] -and $mc.skillup[[long]$_['i']] }; if ($pc -lt 50) { $p += "only $pc% of recipes have skill colours" } }
-    $p }
-# one entry per addon in $WfAddonCompat: installed version, tested version, problems found in its data
-function Get-AddonCompat([string]$WowPath, $Mc) {
+# one entry per addon in $WfAddonCompat: installed version, tested version
+function Get-AddonCompat([string]$WowPath) {
     foreach ($name in $WfAddonCompat.Keys) { $t = $WfAddonCompat[$name]; $v = Get-AddonVersion $WowPath $name
-        $probs = @(if ($v -and $name -eq 'Mastercraft') { Test-MastercraftData $Mc })
-        [pscustomobject]@{ name = $name; version = $v; tested = $t.tested; changed = ($v -and $v -ne '?' -and $v -ne $t.tested); problems = $probs; reads = $t.reads } } }
-# colour of a recipe at a skill from its Mastercraft thresholds: optimal | medium | easy | trivial
+        [pscustomobject]@{ name = $name; version = $v; tested = $t.tested; changed = ($v -and $v -ne '?' -and $v -ne $t.tested) } } }
+# colour of a recipe at a skill from its catalog thresholds c = [orange (learn skill), yellow, green, grey]: optimal | medium | easy | trivial
 function Get-SkillColour([int[]]$c, [int]$skill) {
     if ($c[3] -gt 0 -and $skill -ge $c[3]) { 'trivial' } elseif ($c[2] -gt 0 -and $skill -ge $c[2]) { 'easy' }
     elseif ($c[0] -eq 0 -or $skill -ge $c[1]) { if ($c[1] -gt 0 -or $c[0] -gt 0) { 'medium' } else { 'easy' } } else { 'optimal' }

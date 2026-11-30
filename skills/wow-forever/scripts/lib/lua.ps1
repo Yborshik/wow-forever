@@ -1,4 +1,5 @@
-# lua.ps1 - compiled C# helpers: Read-LuaSavedVar (SavedVariables parser) and [WfCsv]::Rows (history CSV reader).
+# lua.ps1 - compiled C# helpers: Read-LuaSavedVar (SavedVariables parser), [WfLua]::ParseLines (one-entry-per-line Lua data,
+# QuestieDB), [WfCsv]::Rows (history CSV reader) and [WfCsv]::Table (quoted CSV, the wago.tools DB2 exports).
 # Dot-sourced by common.ps1. ASCII only. Both classes are in one Add-Type, so the compiler starts once per process.
 
 # ---------- Lua SavedVariables parser (compiled C#; ~100x faster than a char-by-char PowerShell loop) ----------
@@ -12,6 +13,20 @@ public static class WfLua {
         var m = System.Text.RegularExpressions.Regex.Match(s, "(?m)^\\s*" + System.Text.RegularExpressions.Regex.Escape(name) + "\\s*=\\s*");
         if (!m.Success) return null;
         int i = m.Index + m.Length; return Val(s, ref i);
+    }
+    // Data files with one entry per line, "[id] = { ... }," (QuestieDB): parses only the lines whose id is a key of
+    // wanted (null = every line). Returns id (string) -> parsed value; a line that does not parse is skipped.
+    public static System.Collections.Generic.Dictionary<string, object> ParseLines(string path, System.Collections.IDictionary wanted) {
+        var res = new System.Collections.Generic.Dictionary<string, object>();
+        foreach (var line in System.IO.File.ReadLines(path)) {
+            if (line.Length < 4 || line[0] != '[') continue;
+            int e = line.IndexOf(']'); if (e < 2) continue;
+            string id = line.Substring(1, e - 1);
+            if (wanted != null && !wanted.Contains(id)) continue;
+            int i = line.IndexOf('=', e); if (i < 0) continue; i++;
+            try { res[id] = Val(line, ref i); } catch (FormatException) { } catch (IndexOutOfRangeException) { } catch (ArgumentOutOfRangeException) { }
+        }
+        return res;
     }
     static void Ws(string s, ref int i) {
         while (i < s.Length) {
@@ -99,6 +114,48 @@ public static class WfCsv {
             int c2 = line.IndexOf(',', c1 + 1); if (c2 < 0) continue;
             if (ids != null && !ids.Contains(line.Substring(c1 + 1, c2 - c1 - 1))) continue;
             res.Add(line.Split(','));
+        }
+        return res;
+    }
+    // A real CSV reader (RFC 4180: quoted fields may hold commas, quotes ("") and line breaks), for the wago.tools
+    // DB2 exports. Returns the header-named columns of every row, in the order asked; throws when a column is missing
+    // (the table layout changed: the message names it).
+    public static System.Collections.Generic.List<string[]> Table(string path, string[] cols) {
+        var res = new System.Collections.Generic.List<string[]>();
+        using (var r = new System.IO.StreamReader(path, Encoding.UTF8)) {
+            var row = new System.Collections.Generic.List<string>(); var f = new StringBuilder();
+            int[] map = null; bool q = false; int c;
+            while (true) {
+                c = r.Read();
+                if (q) {
+                    if (c == -1) throw new FormatException("unclosed quote in " + path);
+                    if (c == '"') { if (r.Peek() == '"') { r.Read(); f.Append('"'); } else q = false; }
+                    else f.Append((char)c);
+                    continue;
+                }
+                if (c == '"') { q = true; continue; }
+                if (c == ',') { row.Add(f.ToString()); f.Clear(); continue; }
+                if (c == '\r') continue;
+                if (c == '\n' || c == -1) {
+                    if (c == -1 && row.Count == 0 && f.Length == 0) break;
+                    row.Add(f.ToString()); f.Clear();
+                    if (map == null) {
+                        map = new int[cols.Length];
+                        for (int k = 0; k < cols.Length; k++) {
+                            map[k] = row.IndexOf(cols[k]);
+                            if (map[k] < 0) throw new FormatException(System.IO.Path.GetFileName(path) + " has no column " + cols[k]);
+                        }
+                    } else if (row.Count > 1) {
+                        var o = new string[cols.Length];
+                        for (int k = 0; k < cols.Length; k++) o[k] = map[k] < row.Count ? row[map[k]] : "";
+                        res.Add(o);
+                    }
+                    row.Clear();
+                    if (c == -1) break;
+                    continue;
+                }
+                f.Append((char)c);
+            }
         }
         return res;
     }

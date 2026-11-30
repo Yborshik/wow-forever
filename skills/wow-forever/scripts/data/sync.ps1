@@ -33,6 +33,10 @@ $rawDir = Join-Path $dataDir 'raw'
 if (Test-Path $rawDir) { Remove-Item $rawDir -Recurse -Force; Write-Log 'removed raw\ (API snapshots of the old local collector)' }
 foreach ($f in 'state.json', 'sales-state.json') { $p = Join-Path $dataDir $f; if (Test-Path $p) { Remove-Item $p -Force } }
 
+# ---------- recipe catalog: its GitHub sources are checked at most once a day, a new game build rebuilds it ----------
+$catOut = @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'catalog.ps1') -Settings $Settings -Update | ForEach-Object { "$_" })
+if ($catOut.Count -and $catOut[-1] -notlike 'CATALOG: up to date*') { Write-Log $catOut[-1] }
+
 # ---------- skip the network while the snapshot we have is still the newest ----------
 $haveUnix = Get-WfSnapshotUnix $dataDir
 if (-not $Force -and $haveUnix) {
