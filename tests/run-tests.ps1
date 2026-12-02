@@ -313,7 +313,9 @@ QuestieDB.npcData = [[return {
     Check 'vendor cheaper: the pattern AH price is still shown' (RecipeAcq $h $c.bySpell['23399']).how 'vendor 20s00c: Saenorion, Darnassus (A); also AH 30s00c'
     $h.mItems = @{}
     $g = RecipeAcq $h $c.bySpell['501']
-    Check 'only the other faction sells it: not obtainable, said so' "$($null -eq $g.acq) $($g.notes -join ',') | $($g.how)" 'True only other-faction vendors | vendor: not on the AH'
+    Check 'only the other faction sells it: priced but restricted, said so' "$($g.acq) $($g.restricted) $($g.notes -join ',') | $($g.how)" "500 only other-faction vendors only other-faction vendors | vendor 5s00c: Vic's, Orgrimmar (H); not on the AH"
+    $g = RecipeAcq @{ cat = $c; faction = 'H'; mItems = @{} } @{ k = 'vendor'; p = @(@{ i = 9; n = 'Pattern: Rep'; b = 100000; rep = 'Earthen Ring Friendly' }) }
+    Check 'vendor behind reputation: priced but restricted' "$($g.acq) $($g.restricted) | $($g.how)" '100000 vendor needs Earthen Ring Friendly | vendor 10g00s: seller not in QuestieDB; not on the AH'
     $h.mItems = @{ '3001' = @{ min = 154900 } }
     Check 'no own-faction vendor: the pattern on the AH' (RecipeAcq $h $c.bySpell['501']).how 'AH 15g49s: Pattern: Test Gadget'
     Check 'trainer: cost from the override' (RecipeAcq $h $c.bySpell['7151']).how 'trainer 12s00c: Una (Thunder Bluff)'

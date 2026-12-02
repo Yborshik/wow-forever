@@ -58,7 +58,7 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
     "not-listed-now / stale-reagent / src=Auct = an Auctionator fallback price (may be stale); noPrice:<reagents> = no price anywhere."
     "SKILL-UP = cheapest known recipes per expected skill point: net/craft = cost - result sold at the expected price (else to a vendor); chance from the catalog colours"
     "  (orange 100%, yellow/green (grey - skill) / (grey - yellow); without them approx. optimal 100%, medium ~60%, easy ~20%); colours = when the recipe changes colour; negative = you earn."
-    "WORTH LEARNING = recipes the character can learn right now that earn per craft (same expected price); TIP = recipes that make the next 40 skill points cheaper."
+    "WORTH LEARNING = recipes the character can learn right now that earn per craft (same expected price); RESTRICTED VENDOR = the same for patterns whose vendor needs reputation or is of the other faction (note); TIP = recipes that make the next 40 skill points cheaper."
     "Losing recipes are collapsed (-All lists them); several crafts: -Plan; -NoLegend hides this legend."
     }
     "Sales data really covers: $(SalesCovTxt $ctx)."
@@ -102,14 +102,17 @@ function Show-Report($ctx, [string]$Char, [int]$Batch = 1, [bool]$All, [bool]$No
         if ($g0.rank -lt $g0.maxRank) { $rp = PlanRoute $ctx $g0.char $g0.pk $tipTo }
         $opts = if ($rp) { $rp.all } else { SkillOptions $ctx $g0.char $g0.pk }
         $bestKnown = ($g.Group | Where-Object { $null -ne $_.profit } | Measure-Object profit -Maximum).Maximum
-        $wl = @($opts | Where-Object { -not $_.known -and $_.ok -and $_.s -le $g0.rank -and $_.net -lt 0 } | Sort-Object { $_.net } | Select-Object -First 3)
-        if ($wl.Count) {
+        $earn = @($opts | Where-Object { -not $_.known -and $_.ok -and $_.s -le $g0.rank -and $_.net -lt 0 } | Sort-Object { $_.net })
+        foreach ($wlPart in @(
+                @{ head = 'WORTH LEARNING (not known yet, learnable now, earns per craft):'; rows = @($earn | Where-Object { -not $_.restricted } | Select-Object -First 3) },
+                @{ head = 'WORTH LEARNING, RESTRICTED VENDOR (reputation or other faction, see note; earns per craft):'; rows = @($earn | Where-Object { $_.restricted } | Select-Object -First 6) })) {
+            $wl = $wlPart.rows; if (-not $wl.Count) { continue }
             ""
-            "  WORTH LEARNING (not known yet, learnable now, earns per craft):"
+            "  $($wlPart.head)"
             $wl | ForEach-Object { $si = if ($_.oid) { SellInfo $ctx $_.oid } else { $null }
                 JoinRow ([ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; get = $_.how; cost = Fmt $_.cost; 'profit/craft' = Fmt (-$_.net)
                     depth = $(if ($si -and $null -ne $si.q) { "$($si.q)/$($si.n)L" } else { '' }) }) (SalesCols $ctx $_.oid) `
-                    ([ordered]@{ note = $(if ($null -eq $bestKnown -or (-$_.net) -gt $bestKnown) { 'BEATS every known recipe' } else { '' }) }) } | Out-Rows
+                    ([ordered]@{ note = (@($(if ($null -eq $bestKnown -or (-$_.net) -gt $bestKnown) { 'BEATS every known recipe' }), $_.restricted) | Where-Object { $_ }) -join '; ' }) } | Out-Rows
         }
         if ($rp) {
             foreach ($a in @($rp.added | Select-Object -First 3)) {

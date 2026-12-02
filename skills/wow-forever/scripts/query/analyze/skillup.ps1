@@ -61,36 +61,42 @@ function SkillOption($ctx, $r, $c, $extra) {   # one way to gain points: costs a
         netV = $(if ($cc) { $cc.total - $(if ($vs) { $vs } else { 0.0 }) * $made } else { $null }) }
     foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
     $o }
-# How to get one catalog recipe now: @{ acq = copper (null = not obtainable now); how = text; notes = @() }.
+# How to get one catalog recipe now: @{ acq = copper (null = not obtainable now); how = text; notes = @(); restricted = text or $null }.
 # Ways: trainer (fee from the overrides file, else 0 and "cost ?"), a pattern vendor of the own faction (setting faction) that needs
-# no reputation, the cheapest pattern on the AH. A pattern sold only by the other faction or behind reputation counts only via the AH.
+# no reputation, the cheapest pattern on the AH. When none of these exists, a vendor behind reputation or of the other faction is used
+# with its price and restricted = what it needs: such recipes are listed (WORTH LEARNING, -Learn lists) but never planned into a route.
 function RecipeAcq($ctx, $e) {
     $faction = $ctx.faction; $notes = @()
     $ah = $null; $ahPat = $null
     foreach ($pt in @($e['p'])) { if (-not $pt) { continue }; $m = $ctx.mItems[[string]$pt['i']]
         if ($m -and $null -ne $m['min'] -and ($null -eq $ah -or [double]$m['min'] -lt $ah)) { $ah = [double]$m['min']; $ahPat = $pt } }
-    $vend = $null; $vTxt = ''; $other = $false; $rep = $null; $noNpc = $null
-    foreach ($pt in @($e['p'])) { if (-not $pt -or -not $pt['b']) { continue }
-        if (-not $pt['v']) { if ($e['k'] -eq 'vendor' -and -not $pt['rep'] -and -not $pt['nv']) { $noNpc = [double]$pt['b'] }; continue }
-        $own = @($pt['v'] | Where-Object { -not $faction -or ([string]$_['f']).Contains($faction) })
-        if (-not $own.Count) { $other = $true; continue }
-        if ($pt['rep']) { $rep = $pt['rep']; continue }
-        if ($null -eq $vend -or [double]$pt['b'] -lt $vend) { $vend = [double]$pt['b']; $v0 = $own[0]
-            $vTxt = "$($v0['n']), $($v0['z'])$(if ($v0['f']) { " ($($v0['f']))" })" } }
+    $vend = $null; $vTxt = ''; $noNpc = $null; $rv = $null; $rvTxt = ''; $rvWhy = ''
+    foreach ($pt in @($e['p'])) { if (-not $pt -or -not $pt['b'] -or $pt['nv']) { continue }
+        $b = [double]$pt['b']; $why = @(); $who = 'seller not in QuestieDB'
+        if ($pt['v']) {
+            $own = @($pt['v'] | Where-Object { -not $faction -or ([string]$_['f']).Contains($faction) })
+            if ($own.Count) { $v0 = $own[0]; $who = "$($v0['n']), $($v0['z'])$(if ($v0['f']) { " ($($v0['f']))" })" }
+            else { $v0 = @($pt['v'])[0]; $who = "$($v0['n']), $($v0['z']) ($($v0['f']))"; $why += 'only other-faction vendors' } }
+        elseif ($e['k'] -ne 'vendor') { continue }
+        if ($pt['rep']) { $why += "vendor needs $($pt['rep'])" }
+        if (-not $why.Count) {
+            if (-not $pt['v']) { if ($null -eq $noNpc -or $b -lt $noNpc) { $noNpc = $b } }
+            elseif ($null -eq $vend -or $b -lt $vend) { $vend = $b; $vTxt = $who } }
+        elseif ($null -eq $rv -or $b -lt $rv) { $rv = $b; $rvTxt = $who; $rvWhy = $why -join ', ' } }
     if ($null -eq $vend -and $null -ne $noNpc) { $vend = $noNpc; $vTxt = 'seller not in QuestieDB' }
-    if ($null -eq $vend -and $other) { $notes += 'only other-faction vendors' }
-    if ($null -eq $vend -and $rep) { $notes += "vendor needs $rep" }
-    $acq = $null; $how = ''
+    if ($null -eq $vend -and $rv) { $notes += $rvWhy }
+    $acq = $null; $how = ''; $restricted = $null
     if ($e['k'] -eq 'trainer') { $acq = if ($null -ne $e['tc']) { [double]$e['tc'] } else { 0.0 }
         $how = 'trainer' + $(if ($null -ne $e['tc']) { " $(Fmt $e['tc'])" } else { ', cost ?' }) + $(if ($e['tn']) { ": $($e['tn'])" } else { '' }) }
     if ($null -ne $vend -and ($null -eq $acq -or $vend -lt $acq) -and ($null -eq $ah -or $vend -le $ah)) { $acq = $vend; $how = "vendor $(Fmt $vend): $vTxt" }
     if ($null -ne $ah -and ($null -eq $acq -or $ah -lt $acq)) { $acq = $ah; $how = "AH $(Fmt $ah): $($ahPat['n'])" }
     elseif ($null -ne $ah) { $how += "; also AH $(Fmt $ah)" }   # cheaper elsewhere: still show the pattern's AH price for comparison
     elseif ($how -like 'vendor*') { $how += '; not on the AH' }
+    if ($null -eq $acq -and $null -ne $rv) { $acq = $rv; $restricted = $rvWhy; $how = "vendor $(Fmt $rv): $rvTxt; not on the AH" }
     if ($null -eq $acq) {
         $d = (@($e['p']) | Where-Object { $_ } | ForEach-Object { [int]$_['d'] } | Measure-Object -Sum).Sum
         $how = "$($e['k'])$(if ($d) { " ($d mobs drop it)" }): not on the AH" }
-    @{ acq = $acq; how = $how; notes = $notes } }
+    @{ acq = $acq; how = $how; notes = $notes; restricted = $restricted } }
 function SkillOptions($ctx, $ck, $pk) {   # every way to gain points in one profession: known recipes + catalog recipes to learn
     $p = $ctx.db['chars'][$ck]['professions'][$pk]; $rank = [int]$p['rank']; $maxR = [int]$p['maxRank']
     $opts = New-Object System.Collections.Generic.List[object]; $known = @{}
@@ -107,7 +113,7 @@ function SkillOptions($ctx, $ck, $pk) {   # every way to gain points in one prof
         $made = if ($e['q']) { [int]$e['q'] } else { 1 }
         $r = @{ name = [string]$e['n']; output = $e['o']; minMade = $made; maxMade = $made; reagents = @{} }
         $k = 0; foreach ($rg in ([string]$e['r'] -split ',')) { $f = $rg -split ':'; if ($f.Count -eq 2) { $k++; $r.reagents[$k] = @{ id = [int]$f[0]; qty = [int]$f[1] } } }
-        $o = SkillOption $ctx $r $c @{ s = [int]$e['s']; ss = [string]$e['ss']; known = $false; grey = $grey; acq = $g.acq; how = $g.how; t = [string]$e['k'] }
+        $o = SkillOption $ctx $r $c @{ s = [int]$e['s']; ss = [string]$e['ss']; known = $false; grey = $grey; acq = $g.acq; how = $g.how; t = [string]$e['k']; restricted = $g.restricted }
         if ($null -eq $o.net) { $notes += 'reagent without price' }
         $o.note = $notes -join ', '; $o.ok = ($null -ne $g.acq -and $null -ne $o.net)
         $opts.Add($o) } }
@@ -126,7 +132,7 @@ function PlanRoute($ctx, $ck, $pk, [int]$to) {   # greedy: add the recipe to lea
     $all = SkillOptions $ctx $ck $pk; $usable = New-Object System.Collections.Generic.List[object]
     foreach ($o in $all) { $chs = New-Object double[] $n; $any = $false
         for ($i = 0; $i -lt $n; $i++) { $L = $rank + $i
-            if ($o.ok -and -not $o.grey -and $L -ge $o.s) { $chs[$i] = Get-SkillChance $o.c $L; if ($chs[$i] -ge $MinChance) { $any = $true } } }
+            if ($o.ok -and -not $o.grey -and -not $o.restricted -and $L -ge $o.s) { $chs[$i] = Get-SkillChance $o.c $L; if ($chs[$i] -ge $MinChance) { $any = $true } } }
         $o.ch = $chs; if ($any) { $usable.Add($o) } }
     $set = New-Object System.Collections.Generic.List[object]; foreach ($o in $usable) { if ($o.known) { $set.Add($o) } }
     $cand = @($usable | Where-Object { -not $_.known -and $_.s -lt $to }); $added = New-Object System.Collections.Generic.List[object]

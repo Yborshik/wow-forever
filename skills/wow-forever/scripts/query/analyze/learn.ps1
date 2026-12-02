@@ -34,10 +34,14 @@ function Show-Learn($ctx, [string]$Char, [string]$Prof, [int]$Target, [bool]$Bri
             if ($Brief) { "  (-Brief: the list of every learnable recipe is left out)"; continue }
             $learnable = @($rp.all | Where-Object { -not $_.known -and -not $_.grey -and $_.s -lt $to } | Sort-Object { $_.s }, { $_.name })
             $okL = @($learnable | Where-Object { $_.ok }); $noL = @($learnable | Where-Object { -not $_.ok })
-            "  RECIPES YOU CAN STILL LEARN before $to, obtainable now ($($okL.Count)):"
+            "  RECIPES YOU CAN STILL LEARN before $to, with a price ($($okL.Count); note 'vendor needs ...' / 'only other-faction vendors' = restricted, left out of the ROUTE):"
             $okL | ForEach-Object { JoinRow ([ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; learn = SkillTxt $_.s $_.ss; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost
                 'sell-5%' = $(if ($_.sell.src -eq 'vendor') { "$(Fmt $_.sell.unit) vend" } else { Fmt $_.sell.unit }); 'net/craft' = Fmt $_.net }) `
                 (SalesCols $ctx $_.oid) ([ordered]@{ note = $_.note }) } | Out-Rows
-            if ($noL) { "  + $($noL.Count) not obtainable now (drop/quest/world pattern not on the AH, or no price): " + (($noL | Select-Object -First 12 | ForEach-Object { "$($_.name) ($($_.s), $($_.t))" }) -join ', ') + $(if ($noL.Count -gt 12) { ', ...' } else { '' }) }
+            if ($noL) {
+                "  NOT OBTAINABLE NOW ($($noL.Count)): drop/quest/world pattern not on the AH, or a reagent without price:"
+                $noL | ForEach-Object { JoinRow ([ordered]@{ recipe = $_.name; lvl = ReqLvl $ctx $_.oid; learn = SkillTxt $_.s $_.ss; 'o/y/g/grey' = ($_.c -join '/'); get = $_.how; cost = Fmt $_.cost
+                    'sell-5%' = $(if ($_.sell.src -eq 'vendor') { "$(Fmt $_.sell.unit) vend" } else { Fmt $_.sell.unit }); 'net/craft' = Fmt $_.net }) `
+                    (SalesCols $ctx $_.oid) ([ordered]@{ note = $_.note }) } | Out-Rows }
         } }
 }
